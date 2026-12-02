@@ -74,6 +74,28 @@
   gap: 7px;
 }
 
+.header-avatar {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 50%;
+}
+
+.header-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.header-avatar svg {
+  width: 21px;
+  height: 21px;
+}
+
 .account-header-link span,
 .header-logout {
   font-size: 13px;

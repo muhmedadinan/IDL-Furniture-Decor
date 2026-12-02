@@ -14,8 +14,19 @@ import "./Header.css";
 
 function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [failedImage, setFailedImage] = useState(null);
   const { isAuthenticated, user, logout } = useAuth();
   const navigate = useNavigate();
+  const imageUrl = user?.profile_image
+    ? (() => {
+      try {
+        return new URL(user.profile_image, import.meta.env.VITE_API_BASE_URL).href;
+      } catch {
+        return null;
+      }
+    })()
+    : null;
+  const imageFailureKey = imageUrl ? `${user?.id}:${imageUrl}` : null;
 
   const closeMenu = () => setMenuOpen(false);
 
@@ -52,7 +63,14 @@ function Header() {
           </Link>
 
           {isAuthenticated ? <>
-            <Link to="/profile" aria-label="My account" className="header-icon account-header-link"><UserRound /><span>{user?.full_name?.split(" ")[0] || "Account"}</span></Link>
+            <Link to="/profile" aria-label="My account" className="header-icon account-header-link">
+              <span className="header-avatar" aria-hidden="true">
+                {imageUrl && failedImage !== imageFailureKey ? (
+                  <img key={imageFailureKey} src={imageUrl} alt="" onError={() => setFailedImage(imageFailureKey)} />
+                ) : <UserRound />}
+              </span>
+              <span>{user?.full_name?.split(" ")[0] || "Account"}</span>
+            </Link>
             <button type="button" className="header-icon header-logout" onClick={() => { logout(); navigate("/login"); closeMenu(); }}>Log out</button>
           </> : <Link to="/login" aria-label="Account" className="header-icon"><UserRound /></Link>}
         </div>

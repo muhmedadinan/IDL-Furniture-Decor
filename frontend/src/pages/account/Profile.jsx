@@ -5,7 +5,7 @@ import MainLayout from "../../components/layout/MainLayout";
 import AccountSecuritySettings from "./AccountSecuritySettings";
 import Button from "../../components/common/Button";
 import { useAuth } from "../../context/AuthContext";
-import { deleteProfileImage, getProfile, uploadProfileImage } from "../../services/accountService";
+import { deleteProfileImage, uploadProfileImage } from "../../services/accountService";
 import "./account.css";
 
 const MAX_PROFILE_IMAGE_SIZE = 5 * 1024 * 1024;
@@ -16,9 +16,7 @@ const PROFILE_IMAGE_FORMATS = [
 ];
 
 export default function Profile() {
-    const { updateUser } = useAuth();
-    const [profile, setProfile] = useState(null);
-    const [error, setError] = useState("");
+    const { user: profile, updateUser } = useAuth();
     const [imageMessage, setImageMessage] = useState(null);
     const [selectedImage, setSelectedImage] = useState(null);
     const [previewUrl, setPreviewUrl] = useState("");
@@ -33,17 +31,6 @@ export default function Profile() {
         if (!previewUrl) return undefined;
         return () => URL.revokeObjectURL(previewUrl);
     }, [previewUrl]);
-
-    useEffect(() => {
-        let active = true;
-        getProfile().then((data) => {
-            if (active) {
-                setProfile(data.user);
-            }
-        })
-            .catch((err) => { if (active) setError(err.response?.data?.message || "Could not load your profile."); });
-        return () => { active = false; };
-    }, []);
 
     const handleImageSelection = (event) => {
         const file = event.target.files?.[0];
@@ -84,7 +71,6 @@ export default function Profile() {
                 throw new Error(response.message || "Image upload failed.");
             }
             const imageData = { profile_image: response.profile_image };
-            setProfile((current) => ({ ...current, ...imageData }));
             updateUser(imageData);
             setSelectedImage(null);
             setPreviewUrl("");
@@ -114,7 +100,6 @@ export default function Profile() {
         try {
             const response = await deleteProfileImage();
             const imageData = { profile_image: response.profile_image ?? null };
-            setProfile((current) => ({ ...current, ...imageData }));
             updateUser(imageData);
             setSelectedImage(null);
             setPreviewUrl("");
@@ -133,8 +118,7 @@ export default function Profile() {
 
     return <MainLayout><main className="account-page">
         <div className="account-heading"><div><p className="account-eyebrow">MY ACCOUNT</p><h1>Your profile</h1><p>View and manage your personal details.</p></div><Link className="account-button" to="/edit-profile">Edit profile</Link></div>
-        {error && <p className="account-alert" role="alert">{error}</p>}
-        {!profile && !error && <p>Loading your profile…</p>}
+        {!profile && <p>Loading your profile…</p>}
         {profile && <>
             <section className="account-card profile-image-card" aria-label="Profile image">
                 <div className="profile-image-avatar">
@@ -218,7 +202,7 @@ export default function Profile() {
             </section>
             <AccountSecuritySettings
                 currentEmail={profile.email}
-                onEmailChanged={(user) => setProfile((current) => ({ ...current, ...user }))}
+                onEmailChanged={updateUser}
             />
         </>}
     </main></MainLayout>;

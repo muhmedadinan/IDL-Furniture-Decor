@@ -4,6 +4,7 @@ import {
     useState,
     useEffect,
 } from "react";
+import { getProfile } from "../services/accountService";
 
 const AuthContext = createContext(null);
 
@@ -32,6 +33,29 @@ export const AuthProvider = ({ children }) => {
 
         setLoading(false);
     }, []);
+
+    // Load the authenticated customer's canonical profile once per session so
+    // persisted login data (which omits profile_image) is restored as well.
+    useEffect(() => {
+        if (!isAuthenticated || !user?.id) return undefined;
+
+        let active = true;
+        getProfile()
+            .then(({ user: profile }) => {
+                if (!active || profile?.id !== user.id) return;
+                setUser((current) => {
+                    if (!current || current.id !== profile.id) return current;
+                    const nextUser = { ...current, ...profile };
+                    sessionStorage.setItem("user", JSON.stringify(nextUser));
+                    return nextUser;
+                });
+            })
+            .catch(() => {
+                // Keep the restored session usable if profile loading is unavailable.
+            });
+
+        return () => { active = false; };
+    }, [isAuthenticated, user?.id]);
 
     // Update authentication after successful login
     const login = (userData, tokens) => {
