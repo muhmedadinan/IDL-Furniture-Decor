@@ -1,0 +1,169 @@
+.site-header {
+  width: 100%;
+  background: #ffffff;
+  border-bottom: 1px solid #eeeeee;
+  position: relative;
+  z-index: 100;
+}
+
+.header-container {
+  max-width: 1440px;
+  min-height: 80px;
+  margin: 0 auto;
+  padding: 0 6%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 30px;
+}
+
+/* Logo */
+
+.header-logo {
+  font-size: 24px;
+  font-weight: 700;
+  color: #292929;
+  white-space: nowrap;
+}
+
+.header-logo span {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 1.5px;
+  margin-top: 3px;
+}
+
+/* Navigation */
+
+.header-nav {
+  display: flex;
+  align-items: center;
+  gap: 30px;
+}
+
+.header-nav a {
+  color: #333333;
+  font-size: 14px;
+  transition: color 0.2s ease;
+}
+
+.header-nav a:hover {
+  color: #a47748;
+}
+
+/* Header Actions */
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.header-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #292929;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.account-header-link {
+  gap: 7px;
+}
+
+.account-header-link span,
+.header-logout {
+  font-size: 13px;
+}
+
+.header-icon svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.7;
+}
+
+/* Mobile Menu */
+
+.mobile-menu-button {
+  display: none;
+  border: none;
+  background: transparent;
+  color: #292929;
+  cursor: pointer;
+}
+
+/* Tablet */
+
+@media (max-width: 1024px) {
+  .header-container {
+    gap: 18px;
+  }
+
+  .header-nav {
+    gap: 18px;
+  }
+}
+
+/* Mobile */
+
+@media (max-width: 768px) {
+  .header-container {
+    min-height: 70px;
+    padding: 0 5%;
+  }
+
+  .header-nav {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    width: 100%;
+    background: #ffffff;
+    padding: 20px 5%;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 20px;
+    border-bottom: 1px solid #eeeeee;
+  }
+
+  .header-nav.active {
+    display: flex;
+  }
+
+  .header-actions {
+    gap: 12px;
+  }
+
+  .header-icon svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .mobile-menu-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mobile-menu-button svg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-width: 420px) {
+  .header-logo {
+    font-size: 19px;
+  }
+
+  .header-logo span {
+    font-size: 9px;
+  }
+
+  .header-actions {
+    gap: 9px;
+  }
+}

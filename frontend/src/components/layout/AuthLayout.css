@@ -1,0 +1,92 @@
+.auth-layout {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #f8f7f5;
+}
+
+.auth-brand {
+  padding: 24px 6%;
+}
+
+.auth-logo {
+  color: #5c4632;
+  font-size: 24px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.auth-content {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 30px 20px 60px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 36px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
+}
+
+.auth-card h1 {
+  margin: 0 0 10px;
+  color: #29231e;
+  font-size: 28px;
+  text-align: center;
+}
+
+.auth-subtitle {
+  margin: 0 0 26px;
+  color: #777;
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.auth-form-content {
+  width: 100%;
+}
+
+@media (max-width: 576px) {
+  .auth-brand {
+    padding: 20px;
+  }
+
+  .auth-logo {
+    font-size: 20px;
+  }
+
+  .auth-content {
+    padding: 16px;
+    align-items: flex-start;
+  }
+
+  .auth-card {
+    padding: 26px 20px;
+  }
+
+  .auth-card h1 {
+    font-size: 24px;
+  }
+}
+.auth-footer-text {
+  margin-top: 22px;
+  text-align: center;
+  color: #777;
+  font-size: 14px;
+}
+
+.auth-footer-text a {
+  color: #8b6b4a;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.auth-footer-text a:hover {
+  text-decoration: underline;
+}

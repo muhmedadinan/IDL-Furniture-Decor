@@ -1,0 +1,33 @@
+.form-error {
+    color: #dc2626;
+    background: #fef2f2;
+    padding: 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    margin-bottom: 16px;
+}
+
+.login-options {
+    display: flex;
+    justify-content: flex-end;
+    margin: 12px 0 22px;
+}
+
+.login-options a,
+.register-link a {
+    color: #8b6b4a;
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.login-options a:hover,
+.register-link a:hover {
+    text-decoration: underline;
+}
+
+.register-link {
+    text-align: center;
+    margin-top: 22px;
+    font-size: 14px;
+    color: #666;
+}
