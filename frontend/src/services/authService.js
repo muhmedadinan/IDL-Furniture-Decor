@@ -5,7 +5,17 @@ export const loginUser = async (formData) => {
     const response = await api.post("accounts/login/", {
         email: formData.email.trim(),
         password: formData.password,
-    });
+    }, { skipAuth: true });
+
+    return response.data;
+};
+
+// Admin Login API
+export const loginAdmin = async (formData) => {
+    const response = await api.post("admin/auth/login/", {
+        email: formData.email.trim(),
+        password: formData.password,
+    }, { skipAuth: true });
 
     return response.data;
 };

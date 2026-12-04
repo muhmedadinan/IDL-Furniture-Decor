@@ -1,7 +1,10 @@
 import re
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework import serializers
+from rest_framework_simplejwt.settings import api_settings
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from .models import User, Address
 
 import os
@@ -152,6 +155,53 @@ class CustomerLoginSerializer(serializers.Serializer):
         trim_whitespace=False
     )
 
+
+class AdminLoginSerializer(CustomerLoginSerializer):
+    pass
+
+
+class CurrentUserTokenRefreshSerializer(TokenRefreshSerializer):
+    """Refresh only while the account remains active and unblocked."""
+
+    def validate(self, attrs):
+        refresh = self.token_class(attrs["refresh"])
+        user_id = refresh.payload.get(api_settings.USER_ID_CLAIM)
+        user = None
+
+        if user_id is not None:
+            user = User.objects.filter(
+                **{api_settings.USER_ID_FIELD: user_id}
+            ).first()
+
+        allowed_roles = {role for role, _ in User.ROLE_CHOICES}
+        if (
+            user is None
+            or not api_settings.USER_AUTHENTICATION_RULE(user)
+            or user.is_blocked
+            or user.role not in allowed_roles
+        ):
+            raise AuthenticationFailed(
+                self.error_messages["no_active_account"],
+                code="no_active_account",
+            )
+
+        data = {"access": str(refresh.access_token)}
+
+        if api_settings.ROTATE_REFRESH_TOKENS:
+            if api_settings.BLACKLIST_AFTER_ROTATION:
+                try:
+                    refresh.blacklist()
+                except AttributeError:
+                    pass
+
+            refresh.set_jti()
+            refresh.set_exp()
+            refresh.set_iat()
+            refresh.outstand()
+            data["refresh"] = str(refresh)
+
+        return data
+
 class ForgotPasswordSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
@@ -275,6 +325,46 @@ class CustomerProfileSerializer(serializers.ModelSerializer):
         image_url = obj.profile_image.url
         request = self.context.get('request')
         return request.build_absolute_uri(image_url) if request else image_url
+
+
+class AdminCustomerSerializer(serializers.ModelSerializer):
+    """Read-only customer data exposed to authorized administrators."""
+
+    full_name = serializers.SerializerMethodField()
+    profile_image = serializers.SerializerMethodField()
+    account_status = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            'id',
+            'first_name',
+            'last_name',
+            'full_name',
+            'email',
+            'profile_image',
+            'is_active',
+            'is_blocked',
+            'account_status',
+            'date_joined',
+        ]
+        read_only_fields = fields
+
+    def get_full_name(self, obj):
+        return f"{obj.first_name} {obj.last_name}".strip()
+
+    def get_profile_image(self, obj):
+        if not obj.profile_image:
+            return None
+
+        image_url = obj.profile_image.url
+        request = self.context.get('request')
+        return request.build_absolute_uri(image_url) if request else image_url
+
+    def get_account_status(self, obj):
+        if obj.is_blocked:
+            return 'blocked'
+        return 'active' if obj.is_active else 'inactive'
 
 
 class EditCustomerProfileSerializer(serializers.ModelSerializer):

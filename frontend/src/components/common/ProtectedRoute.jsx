@@ -3,7 +3,7 @@ import { useAuth } from "../../context/AuthContext";
 import LoadingSpinner from "./LoadingSpinner";
 
 const ProtectedRoute = () => {
-    const { isAuthenticated, loading } = useAuth();
+    const { isAuthenticated, loading, user } = useAuth();
     const location = useLocation();
 
     // Wait until authentication restoration finishes
@@ -20,6 +20,11 @@ const ProtectedRoute = () => {
                 state={{ from: location }}
             />
         );
+    }
+
+    // Customer-only pages must not trigger customer APIs for admin sessions.
+    if (user?.role !== "customer") {
+        return <Navigate to={user?.role === "admin" ? "/admin/dashboard" : "/login"} replace />;
     }
 
     // Allow authenticated customers

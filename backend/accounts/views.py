@@ -3,13 +3,16 @@ import hashlib
 
 from datetime import timedelta
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.contrib.auth.hashers import make_password, check_password
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
+from rest_framework.pagination import PageNumberPagination
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .models import (
     User,
@@ -31,6 +34,8 @@ from .serializers import (
     AddressSerializer,
     EmailChangeRequestSerializer,
     VerifyEmailChangeOTPSerializer,
+    CurrentUserTokenRefreshSerializer,
+    AdminCustomerSerializer,
 )
 
 from .services.email_service import (
@@ -39,9 +44,10 @@ from .services.email_service import (
     send_email_change_otp,
 )
 from .services.otp_security import can_send_otp, record_failed_otp_attempt
+from .permissions import IsAdminUser, IsCustomerUser
 from django.contrib.auth import get_user_model, authenticate
 from rest_framework_simplejwt.tokens import RefreshToken
-from .serializers import CustomerLoginSerializer
+from .serializers import CustomerLoginSerializer, AdminLoginSerializer
 import logging
 logger = logging.getLogger(__name__)
 
@@ -52,6 +58,7 @@ User = get_user_model()
 class RegisterAPIView(APIView):
 
     permission_classes = [AllowAny]
+    throttle_scope = 'registration'
 
     def post(self, request):
 
@@ -126,6 +133,7 @@ class RegisterAPIView(APIView):
 
 class VerifyOTPAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = 'otp_verify'
 
     def post(self, request):
 
@@ -247,6 +255,7 @@ class VerifyOTPAPIView(APIView):
 
 class ResendOTPAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = 'otp_resend'
 
     def post(self, request):
 
@@ -343,6 +352,7 @@ class ResendOTPAPIView(APIView):
 class CustomerLoginAPIView(APIView):
 
     permission_classes = [AllowAny]
+    throttle_scope = 'customer_login'
 
     def post(self, request):
 
@@ -412,8 +422,197 @@ class CustomerLoginAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class AdminLoginAPIView(APIView):
+
+    permission_classes = [AllowAny]
+    throttle_scope = 'admin_login'
+
+    def post(self, request):
+
+        serializer = AdminLoginSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response({
+                "success": False,
+                "message": "Invalid input.",
+                "errors": serializer.errors
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        email = serializer.validated_data['email']
+        password = serializer.validated_data['password']
+        user_record = User.objects.filter(email__iexact=email).first()
+        if user_record is None:
+            return Response({
+                "success": False,
+                "message": "Invalid email or password."
+            }, status=status.HTTP_401_UNAUTHORIZED)
+
+        user = authenticate(
+            request,
+            username=user_record.email,
+            password=password
+        )
+
+        if (
+            user is None
+            or not user.is_active
+            or user.is_blocked
+            or user.role != 'admin'
+        ):
+            return Response({
+                "success": False,
+                "message": "Invalid email or password."
+            }, status=status.HTTP_401_UNAUTHORIZED)
+
+        refresh = RefreshToken.for_user(user)
+
+        return Response({
+            "success": True,
+            "message": "Login successful.",
+            "tokens": {
+                "refresh": str(refresh),
+                "access": str(refresh.access_token)
+            },
+            "user": {
+                "id": user.id,
+                "full_name": f"{user.first_name} {user.last_name}".strip(),
+                "email": user.email,
+                "role": user.role
+            }
+        }, status=status.HTTP_200_OK)
+
+
+class AdminCustomerPagination(PageNumberPagination):
+    page_size = 10
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+    def get_paginated_response(self, data):
+        return Response({
+            "success": True,
+            "message": "Customers retrieved successfully.",
+            "count": self.page.paginator.count,
+            "page": self.page.number,
+            "page_size": self.get_page_size(self.request),
+            "total_pages": self.page.paginator.num_pages,
+            "next": self.get_next_link(),
+            "previous": self.get_previous_link(),
+            "customers": data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminCustomerListAPIView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        customers = User.objects.filter(
+            role='customer',
+            is_superuser=False,
+        )
+
+        search = request.query_params.get('search', '').strip()
+        if search:
+            customers = customers.filter(
+                Q(first_name__icontains=search)
+                | Q(last_name__icontains=search)
+                | Q(email__icontains=search)
+            )
+
+        customers = customers.order_by('-date_joined', '-id')
+        paginator = AdminCustomerPagination()
+        page = paginator.paginate_queryset(customers, request, view=self)
+        serializer = AdminCustomerSerializer(
+            page,
+            many=True,
+            context={"request": request},
+        )
+        return paginator.get_paginated_response(serializer.data)
+
+
+class AdminCustomerDetailAPIView(APIView):
+    permission_classes = [IsAdminUser]
+
+    @staticmethod
+    def get_customer(customer_id):
+        return User.objects.filter(
+            id=customer_id,
+            role='customer',
+            is_superuser=False,
+        ).first()
+
+    def get(self, request, customer_id):
+        customer = self.get_customer(customer_id)
+        if customer is None:
+            return Response({
+                "success": False,
+                "message": "Customer not found.",
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = AdminCustomerSerializer(
+            customer,
+            context={"request": request},
+        )
+        return Response({
+            "success": True,
+            "message": "Customer retrieved successfully.",
+            "customer": serializer.data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminCustomerBlockAPIView(APIView):
+    permission_classes = [IsAdminUser]
+    blocked_value = True
+    success_message = "Customer blocked successfully."
+    already_message = "Customer is already blocked."
+
+    def post(self, request, customer_id):
+        customer = AdminCustomerDetailAPIView.get_customer(customer_id)
+        if customer is None:
+            return Response({
+                "success": False,
+                "message": "Customer not found.",
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        if customer.is_blocked != self.blocked_value:
+            customer.is_blocked = self.blocked_value
+            customer.save(update_fields=['is_blocked'])
+            message = self.success_message
+        else:
+            message = self.already_message
+
+        return Response({
+            "success": True,
+            "message": message,
+            "customer": {
+                "id": customer.id,
+                "is_blocked": customer.is_blocked,
+            },
+        }, status=status.HTTP_200_OK)
+
+
+class AdminCustomerUnblockAPIView(AdminCustomerBlockAPIView):
+    blocked_value = False
+    success_message = "Customer unblocked successfully."
+    already_message = "Customer is already unblocked."
+
+
+class RoleSpecificTokenObtainPairView(TokenObtainPairView):
+    """Keep the legacy endpoint present without allowing generic login."""
+
+    def post(self, request, *args, **kwargs):
+        return Response({
+            "success": False,
+            "message": "Use the customer or admin login endpoint."
+        }, status=status.HTTP_403_FORBIDDEN)
+
+
+class CurrentUserTokenRefreshView(TokenRefreshView):
+    serializer_class = CurrentUserTokenRefreshSerializer
+
+
 class ForgotPasswordAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = 'forgot_password'
 
     def post(self, request):
 
@@ -529,6 +728,7 @@ class ForgotPasswordAPIView(APIView):
 
 class VerifyResetOTPAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = 'otp_verify'
 
     def post(self, request):
 
@@ -633,6 +833,7 @@ class VerifyResetOTPAPIView(APIView):
 class ResetPasswordAPIView(APIView):
 
     permission_classes = [AllowAny]
+    throttle_scope = 'password_reset'
 
     def post(self, request):
 
@@ -711,7 +912,7 @@ class ResetPasswordAPIView(APIView):
 
 class ChangePasswordAPIView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
 
     def post(self, request):
 
@@ -748,7 +949,7 @@ class ChangePasswordAPIView(APIView):
 
 class CustomerProfileAPIView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
 
     def get(self, request):
 
@@ -794,7 +995,7 @@ class CustomerProfileAPIView(APIView):
 
 class ProfileImageUploadAPIView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
 
     def post(self, request):
 
@@ -882,7 +1083,7 @@ class ProfileImageUploadAPIView(APIView):
 
 class CustomerAddressListCreateAPIView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
 
     def get(self, request):
 
@@ -936,7 +1137,7 @@ class CustomerAddressListCreateAPIView(APIView):
 
 class CustomerAddressDetailAPIView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
 
     def get_object(self, request, address_id):
 
@@ -1021,7 +1222,7 @@ class CustomerAddressDetailAPIView(APIView):
 
 
 class SetDefaultAddressAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
 
     def patch(self, request, address_id):
         with transaction.atomic():
@@ -1063,7 +1264,8 @@ class SetDefaultAddressAPIView(APIView):
 
 
 class EmailChangeRequestAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
+    throttle_scope = 'otp_resend'
 
     def post(self, request):
 
@@ -1175,7 +1377,8 @@ class EmailChangeRequestAPIView(APIView):
 
 
 class VerifyEmailChangeOTPAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCustomerUser]
+    throttle_scope = 'otp_verify'
 
     def post(self, request):
 

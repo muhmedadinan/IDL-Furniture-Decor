@@ -8,6 +8,51 @@ const api = axios.create({
     },
 });
 
+const getStoredRole = () => {
+    try {
+        return JSON.parse(sessionStorage.getItem("user") || "null")?.role;
+    } catch {
+        return null;
+    }
+};
+
+const loginPathForRole = (role) => (
+    role === "admin" || window.location.pathname.startsWith("/admin")
+        ? "/admin/login"
+        : "/login"
+);
+
+const clearSessionAndRedirect = () => {
+    const loginPath = loginPathForRole(getStoredRole());
+    sessionStorage.removeItem("access_token");
+    sessionStorage.removeItem("refresh_token");
+    sessionStorage.removeItem("user");
+
+    if (window.location.pathname !== loginPath) {
+        window.location.assign(loginPath);
+    }
+};
+
+const isProtectedEndpointForRole = (url, role) => {
+    if (!url) return false;
+
+    if (role === "admin") {
+        return url.startsWith("admin/") && !url.startsWith("admin/auth/login/");
+    }
+
+    if (role === "customer") {
+        return [
+            "accounts/change-password/",
+            "accounts/profile/",
+            "accounts/addresses/",
+            "accounts/change-email/",
+            "accounts/verify-email-change/",
+        ].some((prefix) => url.startsWith(prefix));
+    }
+
+    return false;
+};
+
 // Prevent multiple simultaneous refresh requests
 let refreshPromise = null;
 
@@ -17,7 +62,7 @@ api.interceptors.request.use(
     (config) => {
         const accessToken = sessionStorage.getItem("access_token");
 
-        if (accessToken) {
+        if (accessToken && !config.skipAuth) {
             config.headers.Authorization = `Bearer ${accessToken}`;
         }
 
@@ -36,8 +81,18 @@ api.interceptors.response.use(
 
         // Handle only 401 responses
         if (
+            error.response?.status === 403 &&
+            originalRequest &&
+            isProtectedEndpointForRole(originalRequest.url, getStoredRole())
+        ) {
+            clearSessionAndRedirect();
+            return Promise.reject(error);
+        }
+
+        if (
             error.response?.status !== 401 ||
             !originalRequest ||
+            originalRequest.skipAuth ||
             originalRequest._retry ||
             originalRequest.url?.includes("token/refresh/")
         ) {
@@ -47,6 +102,7 @@ api.interceptors.response.use(
         const refreshToken = sessionStorage.getItem("refresh_token");
 
         if (!refreshToken) {
+            clearSessionAndRedirect();
             return Promise.reject(error);
         }
 
@@ -86,14 +142,7 @@ api.interceptors.response.use(
             return api(originalRequest);
 
         } catch (refreshError) {
-            // Refresh failed: clear authentication data
-            sessionStorage.removeItem("access_token");
-            sessionStorage.removeItem("refresh_token");
-            sessionStorage.removeItem("user");
-
-            if (window.location.pathname !== "/login") {
-                window.location.assign("/login");
-            }
+            clearSessionAndRedirect();
 
             return Promise.reject(refreshError);
         }

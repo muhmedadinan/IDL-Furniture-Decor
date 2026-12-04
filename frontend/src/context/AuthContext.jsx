@@ -37,7 +37,9 @@ export const AuthProvider = ({ children }) => {
     // Load the authenticated customer's canonical profile once per session so
     // persisted login data (which omits profile_image) is restored as well.
     useEffect(() => {
-        if (!isAuthenticated || !user?.id) return undefined;
+        if (!isAuthenticated || user?.role !== "customer" || !user?.id) {
+            return undefined;
+        }
 
         let active = true;
         getProfile()
@@ -55,7 +57,7 @@ export const AuthProvider = ({ children }) => {
             });
 
         return () => { active = false; };
-    }, [isAuthenticated, user?.id]);
+    }, [isAuthenticated, user?.id, user?.role]);
 
     // Update authentication after successful login
     const login = (userData, tokens) => {

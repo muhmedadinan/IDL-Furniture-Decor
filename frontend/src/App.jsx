@@ -1,10 +1,16 @@
 import { Routes, Route } from "react-router-dom";
 import ProtectedRoute from "./components/common/ProtectedRoute";
+import AdminProtectedRoute from "./components/common/AdminProtectedRoute";
 
 import HomePage from "./pages/home/HomePage";
 import Register from "./pages/auth/Register";
 import VerifyOTP from "./pages/auth/VerifyOTP";
 import Login from "./pages/auth/Login";
+import AdminLogin from "./pages/admin/AdminLogin";
+import AdminLayout from "./components/layout/AdminLayout";
+import AdminDashboard from "./pages/admin/AdminDashboard";
+import AdminCustomers from "./pages/admin/AdminCustomers";
+import AdminCustomerDetails from "./pages/admin/AdminCustomerDetails";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import VerifyResetOTP from "./pages/auth/VerifyResetOTP";
 import ResetPassword from "./pages/auth/ResetPassword";
@@ -21,6 +27,7 @@ const App = () => {
             {/* Public routes */}
             <Route path="/" element={<HomePage />} />
             <Route path="/login" element={<Login />} />
+            <Route path="/admin/login" element={<AdminLogin />} />
             <Route path="/register" element={<Register />} />
             <Route path="/verify-otp" element={<VerifyOTP />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -32,6 +39,15 @@ const App = () => {
                 <Route path="/profile" element={<Profile />} />
                 <Route path="/edit-profile" element={<EditProfile />} />
                 <Route path="/addresses" element={<Addresses />} />
+            </Route>
+
+            {/* Admin-only routes */}
+            <Route element={<AdminProtectedRoute />}>
+                <Route path="/admin" element={<AdminLayout />}>
+                    <Route path="dashboard" element={<AdminDashboard />} />
+                    <Route path="customers" element={<AdminCustomers />} />
+                    <Route path="customers/:customerId" element={<AdminCustomerDetails />} />
+                </Route>
             </Route>
 
             {/* Not found */}
