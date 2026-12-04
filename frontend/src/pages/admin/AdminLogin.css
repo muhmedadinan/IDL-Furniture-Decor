@@ -1,0 +1,37 @@
+.admin-login-content {
+    width: 100%;
+}
+
+.admin-login-label {
+    margin-bottom: 18px;
+    color: #8b6b4a;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    text-align: center;
+}
+
+.admin-login-error {
+    margin-bottom: 16px;
+    padding: 12px;
+    border-radius: 6px;
+    background: #fef2f2;
+    color: #dc2626;
+    font-size: 13px;
+}
+
+.admin-login-customer-link {
+    margin-top: 22px;
+    color: #666;
+    font-size: 14px;
+    text-align: center;
+}
+
+.admin-login-customer-link a {
+    color: #8b6b4a;
+    font-weight: 600;
+}
+
+.admin-login-customer-link a:hover {
+    text-decoration: underline;
+}

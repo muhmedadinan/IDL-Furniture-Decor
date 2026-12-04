@@ -160,6 +160,32 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.ScopedRateThrottle',
+    ],
+
+    'DEFAULT_THROTTLE_RATES': {
+        'customer_login': '10/minute',
+        'admin_login': '5/minute',
+        'registration': '5/hour',
+        'otp_verify': '10/minute',
+        'otp_resend': '5/minute',
+        'forgot_password': '5/hour',
+        'password_reset': '5/hour',
+    },
+
+    'EXCEPTION_HANDLER': 'common.exceptions.api_exception_handler',
+}
+
+# Local development cache for DRF throttling. Production should use a shared
+# cache backend so limits apply consistently across application workers.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'idl-furniture-decor-local',
+        'TIMEOUT': 300,
+    }
 }
 
 # Email Configuration

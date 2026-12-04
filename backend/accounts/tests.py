@@ -1,14 +1,616 @@
+import hashlib
+from datetime import timedelta
 from io import BytesIO
 import tempfile
 from unittest.mock import patch
 
+from django.contrib.auth.hashers import make_password
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test.utils import override_settings
+from django.utils import timezone
 from PIL import Image
-from rest_framework.test import APIClient
+from rest_framework.response import Response
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import User
+from .models import OTPVerification, PasswordResetToken, User
+from .permissions import IsAdminUser
+
+
+class _AdminPermissionTestView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        return Response({"success": True})
+
+
+class RolePermissionTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.customer = User.objects.create_user(
+            username="permission-customer",
+            email="permission-customer@example.com",
+            password="CustomerPassword123!",
+            is_active=True,
+            role="customer",
+        )
+        self.admin = User.objects.create_user(
+            username="permission-admin",
+            email="permission-admin@example.com",
+            password="AdminPassword123!",
+            is_active=True,
+            role="admin",
+        )
+
+    def get_admin_view_response(self, user=None):
+        request = self.factory.get("/permission-test/")
+        if user is not None:
+            force_authenticate(request, user=user)
+        return _AdminPermissionTestView.as_view()(request)
+
+    def test_unauthenticated_request_is_rejected_from_admin_view(self):
+        response = self.get_admin_view_response()
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_customer_can_access_customer_profile(self):
+        client = APIClient()
+        client.force_authenticate(user=self.customer)
+
+        response = client.get("/api/accounts/profile/")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_admin_is_denied_customer_profile(self):
+        client = APIClient()
+        client.force_authenticate(user=self.admin)
+
+        response = client.get("/api/accounts/profile/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_access_admin_only_permission(self):
+        response = self.get_admin_view_response(self.admin)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_customer_is_denied_admin_only_permission(self):
+        response = self.get_admin_view_response(self.customer)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_blocked_customer_is_denied_customer_profile(self):
+        self.customer.is_blocked = True
+        self.customer.save(update_fields=["is_blocked"])
+        client = APIClient()
+        client.force_authenticate(user=self.customer)
+
+        response = client.get("/api/accounts/profile/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_blocked_admin_is_denied_admin_only_permission(self):
+        self.admin.is_blocked = True
+        self.admin.save(update_fields=["is_blocked"])
+
+        response = self.get_admin_view_response(self.admin)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_inactive_users_are_denied(self):
+        self.customer.is_active = False
+        self.customer.save(update_fields=["is_active"])
+        client = APIClient()
+        client.force_authenticate(user=self.customer)
+
+        customer_response = client.get("/api/accounts/profile/")
+
+        self.admin.is_active = False
+        self.admin.save(update_fields=["is_active"])
+        admin_response = self.get_admin_view_response(self.admin)
+
+        self.assertEqual(customer_response.status_code, 403)
+        self.assertEqual(admin_response.status_code, 403)
+
+
+class JWTStatusSecurityTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.customer = User.objects.create_user(
+            username="jwt-customer",
+            email="jwt-customer@example.com",
+            password="CustomerPassword123!",
+            is_active=True,
+            role="customer",
+        )
+        self.admin = User.objects.create_user(
+            username="jwt-admin",
+            email="jwt-admin@example.com",
+            password="AdminPassword123!",
+            is_active=True,
+            role="admin",
+        )
+
+    @staticmethod
+    def issue_tokens(user):
+        refresh = RefreshToken.for_user(user)
+        return str(refresh), str(refresh.access_token)
+
+    def get_admin_view_response(self, access_token):
+        request = self.factory.get(
+            "/permission-test/",
+            HTTP_AUTHORIZATION=f"Bearer {access_token}",
+        )
+        return _AdminPermissionTestView.as_view()(request)
+
+    def test_active_customer_access_token_can_use_customer_api(self):
+        _, access_token = self.issue_tokens(self.customer)
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
+
+        response = client.get("/api/accounts/profile/")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_active_admin_access_token_can_use_admin_permission(self):
+        _, access_token = self.issue_tokens(self.admin)
+
+        response = self.get_admin_view_response(access_token)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_customer_blocked_after_token_issue_loses_api_access(self):
+        _, access_token = self.issue_tokens(self.customer)
+        self.customer.is_blocked = True
+        self.customer.save(update_fields=["is_blocked"])
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
+
+        response = client.get("/api/accounts/profile/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_blocked_after_token_issue_loses_api_access(self):
+        _, access_token = self.issue_tokens(self.admin)
+        self.admin.is_blocked = True
+        self.admin.save(update_fields=["is_blocked"])
+
+        response = self.get_admin_view_response(access_token)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_inactive_customer_access_token_is_rejected(self):
+        _, access_token = self.issue_tokens(self.customer)
+        self.customer.is_active = False
+        self.customer.save(update_fields=["is_active"])
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
+
+        response = client.get("/api/accounts/profile/")
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_blocked_customer_cannot_refresh_token(self):
+        refresh_token, _ = self.issue_tokens(self.customer)
+        self.customer.is_blocked = True
+        self.customer.save(update_fields=["is_blocked"])
+
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_blocked_admin_cannot_refresh_token(self):
+        refresh_token, _ = self.issue_tokens(self.admin)
+        self.admin.is_blocked = True
+        self.admin.save(update_fields=["is_blocked"])
+
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_inactive_user_cannot_refresh_token(self):
+        refresh_token, _ = self.issue_tokens(self.customer)
+        self.customer.is_active = False
+        self.customer.save(update_fields=["is_active"])
+
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_active_customer_can_refresh_and_use_customer_api(self):
+        refresh_token, _ = self.issue_tokens(self.customer)
+
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["access"])
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        profile_response = client.get("/api/accounts/profile/")
+        self.assertEqual(profile_response.status_code, 200)
+
+    def test_active_admin_can_refresh_and_use_admin_permission(self):
+        refresh_token, _ = self.issue_tokens(self.admin)
+
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["access"])
+        admin_response = self.get_admin_view_response(response.data["access"])
+        self.assertEqual(admin_response.status_code, 200)
+
+    def test_standard_token_obtain_cannot_bypass_role_or_status_policies(self):
+        active_credentials = (
+            (self.customer.email, "CustomerPassword123!"),
+            (self.admin.email, "AdminPassword123!"),
+        )
+
+        for email, password in active_credentials:
+            with self.subTest(email=email):
+                response = APIClient().post(
+                    "/api/token/",
+                    {"email": email, "password": password},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 403)
+                self.assertFalse(response.data["success"])
+
+        self.customer.is_blocked = True
+        self.customer.save(update_fields=["is_blocked"])
+        self.admin.is_active = False
+        self.admin.save(update_fields=["is_active"])
+        inactive_credentials = (
+            (self.customer.email, "CustomerPassword123!"),
+            (self.admin.email, "AdminPassword123!"),
+        )
+
+        for email, password in inactive_credentials:
+            with self.subTest(email=email, status="blocked-or-inactive"):
+                response = APIClient().post(
+                    "/api/token/",
+                    {"email": email, "password": password},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 403)
+                self.assertFalse(response.data["success"])
+
+
+class AuthenticationThrottleTests(TestCase):
+    def setUp(self):
+        rate_overrides = patch.object(
+            ScopedRateThrottle,
+            "THROTTLE_RATES",
+            {
+                "customer_login": "1/minute",
+                "admin_login": "1/minute",
+                "registration": "1/minute",
+                "otp_verify": "1/minute",
+                "otp_resend": "1/minute",
+                "forgot_password": "1/minute",
+                "password_reset": "1/minute",
+            },
+        )
+        rate_overrides.start()
+        self.addCleanup(rate_overrides.stop)
+        cache.clear()
+        self.client = APIClient()
+        self.customer = User.objects.create_user(
+            username="throttle-customer",
+            email="throttle-customer@example.com",
+            password="CustomerPassword123!",
+            is_active=True,
+            role="customer",
+        )
+        self.admin = User.objects.create_user(
+            username="throttle-admin",
+            email="throttle-admin@example.com",
+            password="AdminPassword123!",
+            is_active=True,
+            role="admin",
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def assert_throttled_after_first_request(self, url, payload):
+        first_response = self.client.post(url, payload, format="json")
+        self.assertNotEqual(first_response.status_code, 429)
+
+        throttled_response = self.client.post(url, payload, format="json")
+        self.assertEqual(throttled_response.status_code, 429)
+        self.assertFalse(throttled_response.data["success"])
+        self.assertEqual(
+            throttled_response.data["message"],
+            "Request was throttled. Please try again later.",
+        )
+        self.assertGreaterEqual(
+            throttled_response.data["retry_after_seconds"],
+            1,
+        )
+        return first_response
+
+    def test_customer_login_is_allowed_within_limit_and_throttled_afterward(self):
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/login/",
+            {"email": self.customer.email, "password": "CustomerPassword123!"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_admin_login_is_allowed_within_limit_and_throttled_afterward(self):
+        response = self.assert_throttled_after_first_request(
+            "/api/admin/auth/login/",
+            {"email": self.admin.email, "password": "AdminPassword123!"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    @patch("accounts.views.send_registration_otp")
+    def test_registration_is_allowed_within_limit_and_throttled_afterward(self, send_otp):
+        send_otp.return_value = 1
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/register/",
+            {
+                "full_name": "Throttle Customer",
+                "email": "throttle-register@example.com",
+                "password": "StrongPassphrase928!",
+                "confirm_password": "StrongPassphrase928!",
+                "accept_terms": True,
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+    def test_otp_verification_is_throttled(self):
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/verify-otp/",
+            {"email": "missing-otp@example.com", "otp": "123456"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_password_reset_otp_verification_is_throttled(self):
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/verify-reset-otp/",
+            {"email": "missing-reset@example.com", "otp": "123456"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    @patch("accounts.views.send_registration_otp")
+    def test_otp_resend_is_throttled(self, send_otp):
+        send_otp.return_value = 1
+        user = User.objects.create_user(
+            username="throttle-resend",
+            email="throttle-resend@example.com",
+            password="CustomerPassword123!",
+            is_active=False,
+            role="customer",
+        )
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/resend-otp/",
+            {"email": user.email},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_forgot_password_is_throttled(self):
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/forgot-password/",
+            {"email": "unknown-forgot@example.com"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_password_reset_is_allowed_within_limit_and_throttled_afterward(self):
+        reset_token = "known-reset-token-for-test"
+        PasswordResetToken.objects.create(
+            user=self.customer,
+            token_hash=make_password(reset_token),
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        response = self.assert_throttled_after_first_request(
+            "/api/accounts/reset-password/",
+            {
+                "email": self.customer.email,
+                "reset_token": reset_token,
+                "new_password": "AnotherStrongPassphrase942!",
+                "confirm_password": "AnotherStrongPassphrase942!",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    @patch("accounts.views.send_registration_otp")
+    def test_existing_resend_cooldown_is_still_enforced_across_ips(self, send_otp):
+        send_otp.return_value = 1
+        user = User.objects.create_user(
+            username="cooldown-customer",
+            email="cooldown-customer@example.com",
+            password="CustomerPassword123!",
+            is_active=False,
+            role="customer",
+        )
+        first_client = APIClient(REMOTE_ADDR="198.51.100.10")
+        first_response = first_client.post(
+            "/api/accounts/resend-otp/",
+            {"email": user.email},
+            format="json",
+        )
+        second_client = APIClient(REMOTE_ADDR="198.51.100.11")
+        second_response = second_client.post(
+            "/api/accounts/resend-otp/",
+            {"email": user.email},
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 429)
+        self.assertIn("Please wait", second_response.data["message"])
+
+    def test_existing_resend_window_limit_is_still_enforced(self):
+        user = User.objects.create_user(
+            username="window-limit-customer",
+            email="window-limit@example.com",
+            password="CustomerPassword123!",
+            is_active=False,
+            role="customer",
+        )
+        for _ in range(3):
+            OTPVerification.objects.create(
+                user=user,
+                otp_hash=hashlib.sha256(b"123456").hexdigest(),
+                purpose="registration",
+                expires_at=timezone.now() + timedelta(minutes=5),
+            )
+
+        response = self.client.post(
+            "/api/accounts/resend-otp/",
+            {"email": user.email},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("Maximum OTP requests", response.data["message"])
+
+    def test_existing_otp_attempt_limit_is_still_enforced(self):
+        user = User.objects.create_user(
+            username="attempt-limit-customer",
+            email="attempt-limit@example.com",
+            password="CustomerPassword123!",
+            is_active=False,
+            role="customer",
+        )
+        OTPVerification.objects.create(
+            user=user,
+            otp_hash=hashlib.sha256(b"123456").hexdigest(),
+            purpose="registration",
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+
+        for attempt in range(5):
+            client = APIClient(REMOTE_ADDR=f"203.0.113.{attempt + 1}")
+            response = client.post(
+                "/api/accounts/verify-otp/",
+                {"email": user.email, "otp": "000000"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 400)
+
+        otp_record = OTPVerification.objects.get(user=user, purpose="registration")
+        self.assertEqual(otp_record.attempt_count, 5)
+        self.assertTrue(otp_record.is_used)
+
+
+class AdminLoginAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.url = "/api/admin/auth/login/"
+        self.admin = User.objects.create_user(
+            username="admin-login-user",
+            email="admin-login@example.com",
+            password="AdminPassword123!",
+            first_name="Store",
+            last_name="Admin",
+            is_active=True,
+            role="admin",
+        )
+
+    def test_active_unblocked_admin_receives_jwt_tokens(self):
+        response = self.client.post(
+            self.url,
+            {"email": self.admin.email.upper(), "password": "AdminPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["message"], "Login successful.")
+        self.assertTrue(response.data["tokens"]["access"])
+        self.assertTrue(response.data["tokens"]["refresh"])
+        self.assertEqual(response.data["user"]["id"], self.admin.id)
+        self.assertEqual(response.data["user"]["role"], "admin")
+        self.assertNotIn("password", response.data["user"])
+
+    def test_customer_account_is_rejected_with_generic_authentication_error(self):
+        customer = User.objects.create_user(
+            username="admin-login-customer",
+            email="admin-login-customer@example.com",
+            password="CustomerPassword123!",
+            is_active=True,
+            role="customer",
+        )
+
+        response = self.client.post(
+            self.url,
+            {"email": customer.email, "password": "CustomerPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["message"], "Invalid email or password.")
+
+    def test_invalid_credentials_are_rejected_with_generic_error(self):
+        response = self.client.post(
+            self.url,
+            {"email": self.admin.email, "password": "WrongPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["message"], "Invalid email or password.")
+
+    def test_blocked_admin_is_rejected_with_generic_authentication_error(self):
+        self.admin.is_blocked = True
+        self.admin.save(update_fields=["is_blocked"])
+
+        response = self.client.post(
+            self.url,
+            {"email": self.admin.email, "password": "AdminPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["message"], "Invalid email or password.")
+
+    def test_inactive_admin_is_rejected_with_generic_authentication_error(self):
+        self.admin.is_active = False
+        self.admin.save(update_fields=["is_active"])
+
+        response = self.client.post(
+            self.url,
+            {"email": self.admin.email, "password": "AdminPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["message"], "Invalid email or password.")
 
 
 class PasswordResetWorkflowTests(TestCase):
@@ -354,3 +956,231 @@ class ProfileImageWorkflowTests(TestCase):
         )
         self.assertEqual(old_password_response.status_code, 401)
         self.assertEqual(login_response.status_code, 200)
+
+
+class AdminCustomerManagementAPITests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="customer-api-admin",
+            email="customer-api-admin@example.com",
+            password="AdminPassword123!",
+            role="admin",
+            is_active=True,
+        )
+        self.customer = User.objects.create_user(
+            username="managed-customer",
+            email="managed-customer@example.com",
+            password="CustomerPassword123!",
+            first_name="Alice",
+            last_name="Smith",
+            role="customer",
+            is_active=True,
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(user=self.customer)
+        self.list_url = "/api/admin/customers/"
+
+    def test_unauthenticated_requests_are_denied(self):
+        response = APIClient().get(self.list_url)
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_customer_cannot_access_admin_customer_apis(self):
+        response = self.customer_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_list_customers_without_sensitive_fields(self):
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["count"], 1)
+        customer_data = response.data["customers"][0]
+        self.assertEqual(customer_data["id"], self.customer.id)
+        self.assertEqual(customer_data["full_name"], "Alice Smith")
+        self.assertEqual(customer_data["account_status"], "active")
+        for protected_field in ("password", "role", "is_superuser", "is_staff", "username"):
+            self.assertNotIn(protected_field, customer_data)
+
+    def test_list_excludes_admin_users_and_superusers(self):
+        superuser = User.objects.create_superuser(
+            username="customer-role-superuser",
+            email="customer-role-superuser@example.com",
+            password="SuperPassword123!",
+        )
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 200)
+        ids = [customer["id"] for customer in response.data["customers"]]
+        self.assertEqual(ids, [self.customer.id])
+        self.assertNotIn(self.admin.id, ids)
+        self.assertNotIn(superuser.id, ids)
+
+    def test_list_is_ordered_newest_first(self):
+        older = User.objects.create_user(
+            username="older-managed-customer",
+            email="older-managed@example.com",
+            password="CustomerPassword123!",
+            role="customer",
+        )
+        newer = User.objects.create_user(
+            username="newer-managed-customer",
+            email="newer-managed@example.com",
+            password="CustomerPassword123!",
+            role="customer",
+        )
+        registered_at = timezone.now()
+        User.objects.filter(id=older.id).update(
+            date_joined=registered_at - timedelta(days=2)
+        )
+        User.objects.filter(id=newer.id).update(
+            date_joined=registered_at - timedelta(days=1)
+        )
+        # The setUp customer otherwise retains the newest auto_now_add value
+        # and correctly appears before these two historical test records.
+        User.objects.filter(id=self.customer.id).update(
+            date_joined=registered_at - timedelta(days=3)
+        )
+
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 200)
+        ids = [customer["id"] for customer in response.data["customers"]]
+        self.assertEqual(ids, [newer.id, older.id, self.customer.id])
+
+    def test_list_paginates_and_caps_page_size(self):
+        for index in range(12):
+            User.objects.create_user(
+                username=f"page-customer-{index}",
+                email=f"page-customer-{index}@example.com",
+                password="CustomerPassword123!",
+                role="customer",
+            )
+
+        response = self.admin_client.get(f"{self.list_url}?page=2&page_size=5")
+        capped_response = self.admin_client.get(f"{self.list_url}?page_size=1000")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 13)
+        self.assertEqual(response.data["page"], 2)
+        self.assertEqual(response.data["page_size"], 5)
+        self.assertEqual(len(response.data["customers"]), 5)
+        self.assertEqual(capped_response.data["page_size"], 100)
+
+    def test_search_is_case_insensitive_across_name_and_email(self):
+        cases = ("alice", "SMITH", "MANAGED-CUSTOMER@EXAMPLE")
+
+        for term in cases:
+            with self.subTest(term=term):
+                response = self.admin_client.get(self.list_url, {"search": term})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["count"], 1)
+                self.assertEqual(response.data["customers"][0]["id"], self.customer.id)
+
+    def test_search_and_pagination_work_together(self):
+        matches = []
+        for index in range(3):
+            matches.append(User.objects.create_user(
+                username=f"match-customer-{index}",
+                email=f"match-customer-{index}@example.com",
+                first_name="Matching",
+                last_name=f"Customer{index}",
+                password="CustomerPassword123!",
+                role="customer",
+            ))
+
+        response = self.admin_client.get(
+            self.list_url,
+            {"search": "MATCHING", "page": 2, "page_size": 2},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 3)
+        self.assertEqual(response.data["page"], 2)
+        self.assertEqual(len(response.data["customers"]), 1)
+        self.assertIn(response.data["customers"][0]["id"], [customer.id for customer in matches])
+
+    def test_empty_search_is_ignored(self):
+        response = self.admin_client.get(self.list_url, {"search": "   "})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_admin_can_retrieve_customer_details_but_not_admin_or_missing_ids(self):
+        customer_response = self.admin_client.get(f"{self.list_url}{self.customer.id}/")
+        admin_response = self.admin_client.get(f"{self.list_url}{self.admin.id}/")
+        missing_response = self.admin_client.get(f"{self.list_url}999999/")
+
+        self.assertEqual(customer_response.status_code, 200)
+        self.assertEqual(customer_response.data["customer"]["id"], self.customer.id)
+        self.assertEqual(admin_response.status_code, 404)
+        self.assertEqual(missing_response.status_code, 404)
+        self.assertEqual(admin_response.data["message"], "Customer not found.")
+
+    def test_admin_can_block_and_repeated_block_is_safe(self):
+        url = f"{self.list_url}{self.customer.id}/block/"
+
+        response = self.admin_client.post(url, {}, format="json")
+        repeated_response = self.admin_client.post(url, {}, format="json")
+        self.customer.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertTrue(self.customer.is_blocked)
+        self.assertEqual(repeated_response.status_code, 200)
+        self.assertEqual(repeated_response.data["message"], "Customer is already blocked.")
+
+    def test_admin_can_unblock_and_repeated_unblock_is_safe(self):
+        self.customer.is_blocked = True
+        self.customer.save(update_fields=["is_blocked"])
+        url = f"{self.list_url}{self.customer.id}/unblock/"
+
+        response = self.admin_client.post(url, {}, format="json")
+        repeated_response = self.admin_client.post(url, {}, format="json")
+        self.customer.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.customer.is_blocked)
+        self.assertEqual(repeated_response.status_code, 200)
+        self.assertEqual(repeated_response.data["message"], "Customer is already unblocked.")
+
+    def test_admin_and_superuser_targets_are_not_found_for_status_changes(self):
+        superuser = User.objects.create_superuser(
+            username="target-superuser",
+            email="target-superuser@example.com",
+            password="SuperPassword123!",
+        )
+
+        for target_id in (self.admin.id, superuser.id, 999999):
+            with self.subTest(target_id=target_id):
+                response = self.admin_client.post(
+                    f"{self.list_url}{target_id}/block/",
+                    {},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.data["message"], "Customer not found.")
+
+    def test_blocking_customer_revokes_protected_api_and_refresh_access(self):
+        refresh = RefreshToken.for_user(self.customer)
+        access_token = str(refresh.access_token)
+        self.admin_client.post(
+            f"{self.list_url}{self.customer.id}/block/",
+            {},
+            format="json",
+        )
+        blocked_customer_client = APIClient()
+        blocked_customer_client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
+
+        protected_response = blocked_customer_client.get("/api/accounts/profile/")
+        refresh_response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": str(refresh)},
+            format="json",
+        )
+
+        self.assertEqual(protected_response.status_code, 403)
+        self.assertEqual(refresh_response.status_code, 401)

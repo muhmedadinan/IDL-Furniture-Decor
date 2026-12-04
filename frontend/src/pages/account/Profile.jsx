@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { UserRound } from "lucide-react";
+import { UserRound, X } from "lucide-react";
 import MainLayout from "../../components/layout/MainLayout";
 import AccountSecuritySettings from "./AccountSecuritySettings";
 import Button from "../../components/common/Button";
@@ -15,6 +15,102 @@ const PROFILE_IMAGE_FORMATS = [
     { mimeType: "image/webp", extension: /\.webp$/i },
 ];
 
+function RemoveProfileImageDialog({ open, loading, error, onCancel, onConfirm }) {
+    const dialogRef = useRef(null);
+    const cancelButtonRef = useRef(null);
+    const previousFocusRef = useRef(null);
+    const onCancelRef = useRef(onCancel);
+    const loadingRef = useRef(loading);
+
+    useEffect(() => {
+        onCancelRef.current = onCancel;
+        loadingRef.current = loading;
+    }, [loading, onCancel]);
+
+    useEffect(() => {
+        if (!open) return undefined;
+
+        previousFocusRef.current = document.activeElement;
+        cancelButtonRef.current?.focus();
+
+        const handleKeyDown = (event) => {
+            if (event.key === "Escape" && !loadingRef.current) {
+                onCancelRef.current();
+            }
+            if (event.key === "Tab") {
+                const controls = dialogRef.current?.querySelectorAll("button:not(:disabled)");
+                const first = controls?.[0];
+                const last = controls?.[controls.length - 1];
+
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last?.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first?.focus();
+                }
+            }
+        };
+
+        const dialog = dialogRef.current;
+        dialog?.addEventListener("keydown", handleKeyDown);
+        return () => {
+            dialog?.removeEventListener("keydown", handleKeyDown);
+            previousFocusRef.current?.focus?.();
+        };
+    }, [open]);
+
+    if (!open) return null;
+
+    return (
+        <div className="remove-profile-dialog-backdrop">
+            <section
+                ref={dialogRef}
+                className="remove-profile-dialog"
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="remove-profile-dialog-title"
+                aria-describedby="remove-profile-dialog-message"
+            >
+                <button
+                    type="button"
+                    className="remove-profile-dialog-close"
+                    onClick={onCancel}
+                    disabled={loading}
+                    aria-label="Close confirmation"
+                >
+                    <X size={19} aria-hidden="true" />
+                </button>
+                <p className="remove-profile-dialog-eyebrow">PROFILE IMAGE</p>
+                <h2 id="remove-profile-dialog-title">Remove Profile Image?</h2>
+                <p id="remove-profile-dialog-message">
+                    Are you sure you want to remove your profile image? You can upload a new one anytime.
+                </p>
+                {error && <p className="remove-profile-dialog-error" role="alert">{error}</p>}
+                <div className="remove-profile-dialog-actions">
+                    <button
+                        ref={cancelButtonRef}
+                        type="button"
+                        className="remove-profile-dialog-cancel"
+                        onClick={onCancel}
+                        disabled={loading}
+                    >
+                        Cancel
+                    </button>
+                    <button
+                        type="button"
+                        className="remove-profile-dialog-confirm"
+                        onClick={onConfirm}
+                        disabled={loading}
+                    >
+                        {loading ? "Removing…" : "Remove Image"}
+                    </button>
+                </div>
+            </section>
+        </div>
+    );
+}
+
 export default function Profile() {
     const { user: profile, updateUser } = useAuth();
     const [imageMessage, setImageMessage] = useState(null);
@@ -23,6 +119,7 @@ export default function Profile() {
     const [imageLoadFailed, setImageLoadFailed] = useState(false);
     const [uploadingImage, setUploadingImage] = useState(false);
     const [deletingImage, setDeletingImage] = useState(false);
+    const [removeDialogOpen, setRemoveDialogOpen] = useState(false);
     const fileInputRef = useRef(null);
     const uploadInProgress = useRef(false);
     const deleteInProgress = useRef(false);
@@ -92,28 +189,45 @@ export default function Profile() {
 
     const handleImageDelete = async () => {
         if (!profile?.profile_image || deleteInProgress.current) return;
-        if (!window.confirm("Remove your profile image?")) return;
 
         deleteInProgress.current = true;
         setDeletingImage(true);
         setImageMessage(null);
         try {
             const response = await deleteProfileImage();
+            if (!response?.success) {
+                throw new Error(response?.message || "Could not remove your profile image.");
+            }
             const imageData = { profile_image: response.profile_image ?? null };
             updateUser(imageData);
             setSelectedImage(null);
             setPreviewUrl("");
             setImageLoadFailed(false);
             setImageMessage({ type: "success", text: response.message || "Profile image removed." });
+            setRemoveDialogOpen(false);
         } catch (deleteError) {
             setImageMessage({
                 type: "error",
-                text: deleteError.response?.data?.message || "Could not remove your profile image.",
+                text: deleteError.response?.data?.message
+                    || deleteError.response?.data?.detail
+                    || deleteError.message
+                    || "Could not remove your profile image.",
             });
         } finally {
             deleteInProgress.current = false;
             setDeletingImage(false);
         }
+    };
+
+    const openImageRemovalDialog = () => {
+        if (!profile?.profile_image || uploadingImage || deletingImage) return;
+        setImageMessage(null);
+        setRemoveDialogOpen(true);
+    };
+
+    const closeImageRemovalDialog = () => {
+        if (deleteInProgress.current) return;
+        setRemoveDialogOpen(false);
     };
 
     return <MainLayout><main className="account-page">
@@ -137,7 +251,7 @@ export default function Profile() {
                 <div className="profile-image-content">
                     <h2>Profile image</h2>
                     <p>JPG, PNG or WEBP. Maximum size 5 MB.</p>
-                    {imageMessage && (
+                    {imageMessage && !removeDialogOpen && (
                         <p className={imageMessage.type === "error" ? "account-alert" : "account-success"}
                             role={imageMessage.type === "error" ? "alert" : "status"}>
                             {imageMessage.text}
@@ -184,7 +298,7 @@ export default function Profile() {
                             <button
                                 className="profile-image-remove"
                                 type="button"
-                                onClick={handleImageDelete}
+                                onClick={openImageRemovalDialog}
                                 disabled={deletingImage || uploadingImage}
                             >
                                 {deletingImage ? "Removing…" : "Remove image"}
@@ -205,5 +319,12 @@ export default function Profile() {
                 onEmailChanged={updateUser}
             />
         </>}
+        <RemoveProfileImageDialog
+            open={removeDialogOpen}
+            loading={deletingImage}
+            error={imageMessage?.type === "error" ? imageMessage.text : ""}
+            onCancel={closeImageRemovalDialog}
+            onConfirm={handleImageDelete}
+        />
     </main></MainLayout>;
 }

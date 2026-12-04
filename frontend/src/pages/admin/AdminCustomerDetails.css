@@ -1,0 +1,325 @@
+.admin-customer-details-page {
+    max-width: 1100px;
+    margin: 0 auto;
+    color: #000000;
+}
+
+.admin-customer-action-notice {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border: 1px solid #bdbdbd;
+    border-radius: 7px;
+    background: #f7f7f7;
+    color: #000000;
+    font-size: 11px;
+}
+
+.admin-customer-back-button {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 21px;
+    padding: 0 11px;
+    border: 1px solid #000000;
+    border-radius: 7px;
+    background: #ffffff;
+    color: #000000;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.admin-customer-back-button:hover {
+    background: #eeeeee;
+}
+
+.admin-customer-back-button:focus-visible,
+.admin-customer-details-retry:focus-visible {
+    outline: 2px solid #000000;
+    outline-offset: 2px;
+}
+
+.admin-customer-details-heading-row {
+    margin-bottom: 17px;
+}
+
+.admin-customer-details-eyebrow {
+    margin-bottom: 6px;
+    color: #595959;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+}
+
+.admin-customer-details-heading-row h2,
+.admin-customer-details-state h2 {
+    margin: 0;
+    color: #000000;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -.3px;
+}
+
+.admin-customer-profile-card,
+.admin-customer-details-card {
+    border: 1px solid #e5e5e5;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .035);
+}
+
+.admin-customer-profile-card {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 21px;
+}
+
+.admin-customer-details-avatar {
+    width: 68px;
+    height: 68px;
+    display: grid;
+    flex: 0 0 68px;
+    place-items: center;
+    overflow: hidden;
+    border: 1px solid #e5e5e5;
+    border-radius: 50%;
+    background: #ffffff;
+}
+
+.admin-customer-details-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.admin-customer-details-avatar-fallback {
+    color: #000000;
+}
+
+.admin-customer-profile-copy {
+    min-width: 0;
+    flex: 1;
+}
+
+.admin-customer-profile-copy h3 {
+    overflow: hidden;
+    margin: 0 0 5px;
+    color: #000000;
+    font-size: 16px;
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.admin-customer-profile-copy p {
+    overflow-wrap: anywhere;
+    color: #595959;
+    font-size: 12px;
+}
+
+.admin-customer-details-status {
+    min-height: 27px;
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 0 10px;
+    border: 1px solid #000000;
+    border-radius: 18px;
+    color: #000000;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.admin-customer-details-status-active {
+    background: #000000;
+    color: #ffffff;
+}
+
+.admin-customer-details-status-blocked {
+    background: #ffffff;
+    color: #000000;
+}
+
+.admin-customer-details-status-inactive {
+    border-color: #999999;
+    color: #595959;
+}
+
+.admin-customer-details-status-action {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    margin-left: auto;
+    padding: 0 11px;
+    border: 1px solid #000000;
+    border-radius: 7px;
+    background: #000000;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.admin-customer-details-status-action:hover:not(:disabled) {
+    background: #333333;
+}
+
+.admin-customer-details-status-action:disabled {
+    cursor: wait;
+    opacity: .6;
+}
+
+.admin-customer-details-status-action:focus-visible {
+    outline: 2px solid #000000;
+    outline-offset: 2px;
+}
+
+.admin-customer-details-card {
+    margin-top: 17px;
+    padding: 20px;
+}
+
+.admin-customer-details-card-heading {
+    padding-bottom: 15px;
+    border-bottom: 1px solid #e5e5e5;
+}
+
+.admin-customer-details-card-heading h3 {
+    margin: 0 0 4px;
+    color: #000000;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.admin-customer-details-card-heading p {
+    color: #666666;
+    font-size: 11px;
+}
+
+.admin-customer-details-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+}
+
+.admin-customer-details-grid > div {
+    min-width: 0;
+    padding: 16px 12px 13px 0;
+    border-bottom: 1px solid #e5e5e5;
+}
+
+.admin-customer-details-grid > div:last-child {
+    border-bottom: 0;
+}
+
+.admin-customer-details-grid dt {
+    margin-bottom: 6px;
+    color: #666666;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.admin-customer-details-grid dd {
+    overflow-wrap: anywhere;
+    margin: 0;
+    color: #000000;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.admin-customer-details-state {
+    min-height: 250px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 28px 18px;
+    border: 1px solid #e5e5e5;
+    border-radius: 10px;
+    background: #ffffff;
+    text-align: center;
+}
+
+.admin-customer-details-state p {
+    max-width: 440px;
+    color: #595959;
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+.admin-customer-details-spinner {
+    width: 30px;
+    height: 30px;
+    border: 3px solid #e5e5e5;
+    border-top-color: #000000;
+    border-radius: 50%;
+    animation: admin-customer-details-spin .75s linear infinite;
+}
+
+.admin-customer-details-retry {
+    min-height: 36px;
+    margin-top: 3px;
+    padding: 0 14px;
+    border: 1px solid #000000;
+    border-radius: 7px;
+    background: #000000;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.admin-customer-details-retry:hover {
+    background: #333333;
+}
+
+@keyframes admin-customer-details-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (max-width: 680px) {
+    .admin-customer-details-heading-row h2,
+    .admin-customer-details-state h2 {
+        font-size: 19px;
+    }
+
+    .admin-customer-profile-card {
+        flex-wrap: wrap;
+        gap: 13px;
+        padding: 17px;
+    }
+
+    .admin-customer-details-avatar {
+        width: 56px;
+        height: 56px;
+        flex-basis: 56px;
+    }
+
+    .admin-customer-profile-copy h3 {
+        font-size: 14px;
+    }
+
+    .admin-customer-profile-copy p {
+        font-size: 11px;
+    }
+
+    .admin-customer-details-status {
+        margin-left: 69px;
+    }
+
+    .admin-customer-details-status-action {
+        margin-left: 69px;
+    }
+
+    .admin-customer-details-card {
+        padding: 16px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .admin-customer-details-spinner {
+        animation-duration: 1.5s;
+    }
+}
