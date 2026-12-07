@@ -32,3 +32,7 @@ build/
 Thumbs.db
 
 sqlite-data-before-postgresql.json
+# Virtual Environments
+venv/
+.venv/
+backend/venv/

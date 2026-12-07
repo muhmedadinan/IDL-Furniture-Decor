@@ -20,6 +20,11 @@ export default function AdminLogin() {
     const [errors, setErrors] = useState({});
     const [formError, setFormError] = useState("");
     const [loading, setLoading] = useState(false);
+    const [sessionMessage] = useState(() => {
+        const message = sessionStorage.getItem("auth_expired_message") || "";
+        sessionStorage.removeItem("auth_expired_message");
+        return message;
+    });
 
     useEffect(() => {
         if (!authLoading && isAuthenticated && user?.role === "admin") {
@@ -112,6 +117,11 @@ export default function AdminLogin() {
             <div className="admin-login-content">
                 <p className="admin-login-label">ADMIN PORTAL</p>
                 <form onSubmit={handleSubmit} noValidate>
+                    {sessionMessage && (
+                        <div className="admin-login-error" role="alert">
+                            {sessionMessage}
+                        </div>
+                    )}
                     {formError && (
                         <div className="admin-login-error" role="alert">
                             {formError}

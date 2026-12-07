@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { afterEach, before, describe, test } from "node:test";
+import axios from "axios";
+
+const storage = () => {
+    const values = new Map();
+    return {
+        getItem: (key) => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, String(value)),
+        removeItem: (key) => values.delete(key),
+    };
+};
+
+globalThis.sessionStorage = storage();
+globalThis.window = {
+    location: {
+        pathname: "/profile",
+        origin: "http://frontend.test",
+        assignedPath: null,
+        assign(path) { this.assignedPath = path; },
+    },
+};
+
+const { default: api } = await import("./api.js");
+const originalAxiosPost = axios.post;
+
+const unauthorized = (config) => {
+    const response = {
+        status: 401,
+        statusText: "Unauthorized",
+        headers: {},
+        config,
+        data: { detail: "Token is invalid or expired." },
+    };
+    return new axios.AxiosError("Unauthorized", "ERR_BAD_REQUEST", config, null, response);
+};
+
+const setCustomerSession = () => {
+    sessionStorage.setItem("access_token", "expired-access");
+    sessionStorage.setItem("refresh_token", "valid-refresh");
+    sessionStorage.setItem("user", JSON.stringify({ role: "customer" }));
+};
+
+afterEach(() => {
+    api.defaults.adapter = undefined;
+    axios.post = originalAxiosPost;
+    globalThis.sessionStorage = storage();
+    window.location.pathname = "/profile";
+    window.location.assignedPath = null;
+});
+
+before(() => {
+    // Deliberately omit a trailing slash to cover the project's configured base URL form.
+    api.defaults.baseURL = "http://api.test/api";
+});
+
+describe("shared API JWT refresh", () => {
+    test("attaches access token, refreshes once for concurrent 401s, and retries requests", async () => {
+        setCustomerSession();
+        const axiosCalls = [];
+        const seenAuthorization = [];
+        axios.post = async (url, body) => {
+            axiosCalls.push({ url, body });
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            return { data: { access: "fresh-access", refresh: "rotated-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            const authorization = config.headers.get("Authorization");
+            seenAuthorization.push(authorization);
+            if (authorization === "Bearer expired-access") throw unauthorized(config);
+            return { status: 200, statusText: "OK", headers: {}, config, data: { ok: true } };
+        };
+
+        const [first, second] = await Promise.all([
+            api.get("accounts/profile/"),
+            api.get("accounts/addresses/"),
+        ]);
+
+        assert.equal(first.data.ok, true);
+        assert.equal(second.data.ok, true);
+        assert.equal(axiosCalls.length, 1);
+        assert.equal(axiosCalls[0].url, "http://api.test/api/token/refresh/");
+        assert.equal(axiosCalls[0].body.refresh, "valid-refresh");
+        assert.ok(seenAuthorization.includes("Bearer expired-access"));
+        assert.ok(seenAuthorization.includes("Bearer fresh-access"));
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-refresh");
+    });
+
+    test("does not refresh a permission-denied response", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        axios.post = async () => { refreshCalls += 1; throw new Error("must not refresh"); };
+        api.defaults.adapter = async (config) => {
+            const response = {
+                status: 403,
+                statusText: "Forbidden",
+                headers: {},
+                config,
+                data: { detail: "Forbidden" },
+            };
+            throw new axios.AxiosError("Forbidden", "ERR_BAD_REQUEST", config, null, response);
+        };
+
+        await assert.rejects(api.get("accounts/profile/"));
+        assert.equal(refreshCalls, 0);
+        assert.equal(window.location.assignedPath, "/login");
+    });
+
+    test("admin requests refresh through the shared interceptor without changing the role", async () => {
+        sessionStorage.setItem("access_token", "expired-admin-access");
+        sessionStorage.setItem("refresh_token", "admin-refresh");
+        sessionStorage.setItem("user", JSON.stringify({ role: "admin" }));
+        let refreshCalls = 0;
+        axios.post = async (url) => {
+            refreshCalls += 1;
+            assert.equal(url, "http://api.test/api/token/refresh/");
+            return { data: { access: "fresh-admin-access", refresh: "rotated-admin-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            if (config.headers.get("Authorization") === "Bearer expired-admin-access") {
+                throw unauthorized(config);
+            }
+            return { status: 200, statusText: "OK", headers: {}, config, data: { ok: true } };
+        };
+
+        const response = await api.get("admin/products/");
+        assert.equal(response.data.ok, true);
+        assert.equal(refreshCalls, 1);
+        assert.equal(sessionStorage.getItem("user"), JSON.stringify({ role: "admin" }));
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-admin-refresh");
+    });
+
+    test("failed refresh clears the session and redirects to the role-specific login", async () => {
+        setCustomerSession();
+        axios.post = async () => { throw new Error("refresh rejected"); };
+        api.defaults.adapter = async (config) => { throw unauthorized(config); };
+
+        await assert.rejects(api.get("accounts/profile/"));
+        assert.equal(sessionStorage.getItem("access_token"), null);
+        assert.equal(sessionStorage.getItem("refresh_token"), null);
+        assert.equal(sessionStorage.getItem("auth_expired_message"), "Your session is no longer valid. Please sign in again.");
+        assert.equal(window.location.assignedPath, "/login");
+    });
+});

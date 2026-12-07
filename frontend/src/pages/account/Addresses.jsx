@@ -15,12 +15,33 @@ export default function Addresses() {
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
-    const loadAddresses = useCallback(async () => {
-        try { const data = await getAddresses(); setAddresses(data.addresses || []); }
-        catch (err) { setError(err.response?.data?.message || "Could not load your addresses."); }
-        finally { setLoading(false); }
+    const fetchAddresses = useCallback(async () => {
+        try {
+            const data = await getAddresses();
+            return { addresses: data.addresses || [], error: "" };
+        } catch (err) {
+            return {
+                addresses: null,
+                error: err.response?.data?.message || "Could not load your addresses.",
+            };
+        }
     }, []);
-    useEffect(() => { loadAddresses(); }, [loadAddresses]);
+    const refreshAddresses = useCallback(async () => {
+        const result = await fetchAddresses();
+        if (result.addresses !== null) setAddresses(result.addresses);
+        if (result.error) setError(result.error);
+        setLoading(false);
+    }, [fetchAddresses]);
+    useEffect(() => {
+        let active = true;
+        fetchAddresses().then((result) => {
+            if (!active) return;
+            if (result.addresses !== null) setAddresses(result.addresses);
+            if (result.error) setError(result.error);
+            setLoading(false);
+        });
+        return () => { active = false; };
+    }, [fetchAddresses]);
 
     const startEdit = (address) => {
         setEditingId(address.id);
@@ -31,7 +52,7 @@ export default function Addresses() {
         event.preventDefault(); setSaving(true); setError(""); setNotice("");
         try {
             const result = editingId ? await updateAddress(editingId, form) : await createAddress(form);
-            setNotice(result.message || "Address saved."); setForm(null); setEditingId(null); await loadAddresses();
+            setNotice(result.message || "Address saved."); setForm(null); setEditingId(null); await refreshAddresses();
         } catch (err) {
             const errors = err.response?.data?.errors;
             setError(errors ? Object.values(errors).flat()[0] : err.response?.data?.message || "Could not save this address.");
@@ -39,7 +60,7 @@ export default function Addresses() {
     };
     const action = async (callback, successText) => {
         setError(""); setNotice("");
-        try { const result = await callback(); setNotice(result.message || successText); await loadAddresses(); }
+        try { const result = await callback(); setNotice(result.message || successText); await refreshAddresses(); }
         catch (err) { setError(err.response?.data?.message || "That address action failed."); }
     };
 

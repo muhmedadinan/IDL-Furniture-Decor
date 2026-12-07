@@ -1,8 +1,10 @@
 import json
+import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch, Q
+from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny
@@ -26,6 +28,8 @@ from .serializers import (
     ProductImageUploadMetadataSerializer,
     CategorySerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class AdminProductListAPIView(APIView):
@@ -150,6 +154,7 @@ class CustomerProductListAPIView(APIView):
         products = Product.objects.filter(
             is_deleted=False,
             is_published=True,
+            stock_quantity__gt=0,
             category__is_deleted=False,
             category__is_active=True,
         ).select_related(
@@ -161,17 +166,28 @@ class CustomerProductListAPIView(APIView):
         search = filters.get('search', '')
         if search:
             products = products.filter(
-                Q(name__icontains=search) | Q(slug__icontains=search),
+                Q(name__icontains=search)
+                | Q(slug__icontains=search)
+                | Q(description__icontains=search),
             )
 
         if 'category' in filters:
             products = products.filter(category_id=filters['category'])
 
+        if 'min_price' in filters:
+            products = products.filter(price__gte=filters['min_price'])
+        if 'max_price' in filters:
+            products = products.filter(price__lte=filters['max_price'])
+
         ordering = filters.get('sort', 'newest')
-        if ordering == 'price_low_to_high':
+        if ordering in {'price_low_to_high', 'price_asc'}:
             products = products.order_by('price', '-created_at', '-id')
-        elif ordering == 'price_high_to_low':
+        elif ordering in {'price_high_to_low', 'price_desc'}:
             products = products.order_by('-price', '-created_at', '-id')
+        elif ordering == 'name_asc':
+            products = products.order_by(Lower('name'), '-created_at', '-id')
+        elif ordering == 'name_desc':
+            products = products.order_by(Lower('name').desc(), '-created_at', '-id')
         else:
             products = products.order_by('-created_at', '-id')
 
@@ -672,8 +688,14 @@ class AdminProductImageDetailAPIView(APIView):
                             return
                         try:
                             storage.delete(stored_name)
-                        except OSError:
-                            # A missing or unavailable file must not undo the committed row deletion.
+                        except OSError as exc:
+                            # Cleanup happens after commit; report failures without
+                            # exposing storage response details or undoing the deletion.
+                            logger.warning(
+                                "Product image storage cleanup failed after database deletion "
+                                "(exception=%s).",
+                                type(exc).__name__,
+                            )
                             return
 
                     transaction.on_commit(delete_unreferenced_file, using=using)

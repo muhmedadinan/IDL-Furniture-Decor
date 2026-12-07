@@ -84,9 +84,6 @@ function Register() {
 
             const responseData = error.response?.data;
 
-            // Display actual backend error in browser console
-            console.error("Registration API Error:", responseData);
-
             if (responseData?.errors) {
 
                 const backendErrors = {};

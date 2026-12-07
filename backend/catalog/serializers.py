@@ -259,11 +259,49 @@ class CustomerProductListQuerySerializer(serializers.Serializer):
     search = serializers.CharField(required=False, allow_blank=True, trim_whitespace=True)
     category = serializers.IntegerField(required=False, min_value=1)
     sort = serializers.ChoiceField(
-        choices=('newest', 'price_low_to_high', 'price_high_to_low'),
+        choices=(
+            'newest',
+            'price_low_to_high',
+            'price_high_to_low',
+            'price_asc',
+            'price_desc',
+            'name_asc',
+            'name_desc',
+        ),
+        required=False,
+    )
+    min_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        required=False,
+    )
+    max_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
         required=False,
     )
     page = serializers.IntegerField(required=False, min_value=1)
     page_size = serializers.IntegerField(required=False, min_value=1)
+
+    def validate_category(self, value):
+        if not Category.objects.filter(
+            pk=value,
+            is_active=True,
+            is_deleted=False,
+        ).exists():
+            raise serializers.ValidationError('Select an active category.')
+        return value
+
+    def validate(self, attrs):
+        min_price = attrs.get('min_price')
+        max_price = attrs.get('max_price')
+        if min_price is not None and max_price is not None and min_price > max_price:
+            raise serializers.ValidationError({
+                'min_price': 'Minimum price must not exceed maximum price.',
+            })
+        return attrs
 
 
 class CustomerProductCategorySerializer(serializers.ModelSerializer):

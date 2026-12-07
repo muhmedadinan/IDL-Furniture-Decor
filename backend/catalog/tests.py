@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
+from cloudinary.exceptions import NotFound
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, close_old_connections, connections, models, transaction
@@ -25,6 +26,13 @@ from .serializers import (
     ProductImageSerializer,
     ProductSerializer,
 )
+
+LOCAL_TEST_STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+    },
+}
 
 
 class CategoryModelTests(TestCase):
@@ -404,7 +412,10 @@ class ProductModelTests(TestCase):
 class ProductImageModelTests(TestCase):
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(self.media_directory.cleanup)
         self.addCleanup(media_override.disable)
@@ -662,7 +673,10 @@ class ProductSerializerTests(TestCase):
 class ProductImageSerializerTests(TestCase):
     def setUp(self):
         self.temp_media = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.temp_media.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.temp_media.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.temp_media.cleanup)
@@ -880,7 +894,10 @@ class AdminProductListAPITests(TestCase):
 
     def test_product_images_are_returned_in_model_order(self):
         self.temp_media = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.temp_media.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.temp_media.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.temp_media.cleanup)
@@ -901,6 +918,215 @@ class AdminProductListAPITests(TestCase):
         self.assertEqual([image['id'] for image in item['images']], [low.id, high.id])
         self.assertEqual([image['sort_order'] for image in item['images']], [1, 5])
         self.assertEqual(item['category']['id'], self.category.id)
+
+
+class CustomerProductListingAPITests(TestCase):
+    url = '/api/products/'
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_directory.cleanup)
+        storage_settings = override_settings(
+            STORAGES=LOCAL_TEST_STORAGES,
+            MEDIA_ROOT=self.media_directory.name,
+        )
+        storage_settings.enable()
+        self.addCleanup(storage_settings.disable)
+        self.client = APIClient()
+        self.category = Category.objects.create(name='Living Room')
+
+    def make_product(self, name, **kwargs):
+        fields = {
+            'price': Decimal('100.00'),
+            'category': self.category,
+            'is_published': True,
+            'stock_quantity': 5,
+        }
+        fields.update(kwargs)
+        return Product.objects.create(name=name, **fields)
+
+    @staticmethod
+    def make_image_file(filename):
+        image_data = BytesIO()
+        Image.new('RGB', (120, 120), color='gray').save(image_data, format='JPEG')
+        return SimpleUploadedFile(filename, image_data.getvalue(), content_type='image/jpeg')
+
+    @staticmethod
+    def product_ids(response):
+        return [product['id'] for product in response.data['products']]
+
+    def test_public_listing_excludes_unpublished_deleted_unavailable_and_out_of_stock(self):
+        visible = self.make_product('Visible Chair')
+        self.make_product('Draft Chair', is_published=False)
+        self.make_product('Sold Out Chair', stock_quantity=0)
+        deleted = self.make_product('Deleted Chair')
+        Product.objects.filter(pk=deleted.pk).update(is_deleted=True)
+
+        inactive_category = Category.objects.create(name='Inactive Category')
+        inactive_product = self.make_product('Inactive Category Chair', category=inactive_category)
+        inactive_category.is_active = False
+        inactive_category.save(update_fields=['is_active'])
+
+        deleted_category = Category.objects.create(name='Deleted Category')
+        deleted_category_product = self.make_product('Deleted Category Chair', category=deleted_category)
+        Category._base_manager.filter(pk=deleted_category.pk).update(
+            is_deleted=True,
+            is_active=False,
+        )
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(self.product_ids(response), [visible.pk])
+        self.assertEqual(response.data['products'][0]['availability'], 'in_stock')
+        self.assertNotIn('is_deleted', response.data['products'][0])
+        self.assertNotIn('is_published', response.data['products'][0])
+        self.assertNotIn('stock_quantity', response.data['products'][0])
+        self.assertNotIn(inactive_product.pk, self.product_ids(response))
+        self.assertNotIn(deleted_category_product.pk, self.product_ids(response))
+
+        customer = User.objects.create_user(
+            username='public-list-customer',
+            email='public-list-customer@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.client.force_authenticate(customer)
+        authenticated_response = self.client.get(self.url)
+        self.assertEqual(authenticated_response.status_code, 200)
+        self.assertEqual(self.product_ids(authenticated_response), [visible.pk])
+
+    def test_search_matches_name_description_and_slug_case_insensitively(self):
+        name_match = self.make_product('Mahogany Chair')
+        description_match = self.make_product(
+            'Oak Seat',
+            description='A comfortable LOUNGE chair for reading.',
+        )
+        slug_match = self.make_product('Occasional Seat', slug='reading-chair-set')
+        self.make_product('Unrelated Table')
+
+        response = self.client.get(self.url, {'search': '  CHAIR  '})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            set(self.product_ids(response)),
+            {name_match.pk, description_match.pk, slug_match.pk},
+        )
+
+        empty_search = self.client.get(self.url, {'search': '   '})
+        self.assertEqual(empty_search.status_code, 200)
+        self.assertEqual(empty_search.data['count'], 4)
+
+        no_results = self.client.get(self.url, {'search': 'does-not-exist'})
+        self.assertEqual(no_results.status_code, 200)
+        self.assertEqual(no_results.data['count'], 0)
+        self.assertEqual(no_results.data['products'], [])
+
+    def test_each_supported_sort_uses_stable_allowed_ordering(self):
+        alpha = self.make_product('Alpha', price=Decimal('300.00'))
+        bravo = self.make_product('bravo', price=Decimal('100.00'))
+        charlie = self.make_product('Charlie', price=Decimal('200.00'))
+        cases = (
+            ('price_asc', [bravo.pk, charlie.pk, alpha.pk]),
+            ('price_desc', [alpha.pk, charlie.pk, bravo.pk]),
+            ('name_asc', [alpha.pk, bravo.pk, charlie.pk]),
+            ('name_desc', [charlie.pk, bravo.pk, alpha.pk]),
+        )
+        for sort, expected in cases:
+            with self.subTest(sort=sort):
+                response = self.client.get(self.url, {'sort': sort})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.product_ids(response), expected)
+
+        legacy_sort = self.client.get(self.url, {'sort': 'price_low_to_high'})
+        self.assertEqual(self.product_ids(legacy_sort), [bravo.pk, charlie.pk, alpha.pk])
+        invalid_sort = self.client.get(self.url, {'sort': 'created_at'})
+        self.assertEqual(invalid_sort.status_code, 400)
+        self.assertIn('sort', invalid_sort.data['errors'])
+
+    def test_category_and_price_filters_can_be_combined(self):
+        match = self.make_product('Mid-price Chair', price=Decimal('500.00'))
+        cheap = self.make_product('Too Cheap Chair', price=Decimal('99.00'))
+        expensive = self.make_product('Too Expensive Chair', price=Decimal('1000.00'))
+        other_category = Category.objects.create(name='Bedroom')
+        self.make_product('Other Category Chair', category=other_category, price=Decimal('500.00'))
+
+        response = self.client.get(self.url, {
+            'category': self.category.pk,
+            'min_price': '100.00',
+            'max_price': '800.00',
+            'search': 'chair',
+            'sort': 'price_asc',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.product_ids(response), [match.pk])
+
+        minimum_only = self.client.get(self.url, {'min_price': '500.00'})
+        self.assertEqual(set(self.product_ids(minimum_only)), {match.pk, expensive.pk})
+        maximum_only = self.client.get(self.url, {'max_price': '100.00'})
+        self.assertEqual(self.product_ids(maximum_only), [cheap.pk])
+
+    def test_invalid_category_and_price_filters_return_field_errors(self):
+        inactive_category = Category.objects.create(name='Unavailable Category', is_active=False)
+        cases = (
+            ({'category': 'invalid'}, 'category'),
+            ({'category': '0'}, 'category'),
+            ({'category': '999999'}, 'category'),
+            ({'category': str(inactive_category.pk)}, 'category'),
+            ({'min_price': '-1.00'}, 'min_price'),
+            ({'max_price': 'not-a-price'}, 'max_price'),
+            ({'min_price': '10.001'}, 'min_price'),
+            ({'min_price': '900.00', 'max_price': '100.00'}, 'min_price'),
+        )
+        for params, field in cases:
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data['errors'])
+
+    def test_pagination_defaults_page_size_cap_and_invalid_page(self):
+        for index in range(12):
+            self.make_product(f'Page Product {index:03d}')
+
+        default_response = self.client.get(self.url)
+        self.assertEqual(default_response.data['page_size'], 10)
+        self.assertEqual(default_response.data['total_pages'], 2)
+        self.assertEqual(len(default_response.data['products']), 10)
+
+        page_response = self.client.get(self.url, {'page': 2, 'page_size': 3})
+        self.assertEqual(page_response.data['page'], 2)
+        self.assertEqual(page_response.data['page_size'], 3)
+        self.assertEqual(len(page_response.data['products']), 3)
+
+        capped_response = self.client.get(self.url, {'page_size': 1000})
+        self.assertEqual(capped_response.data['page_size'], 100)
+
+        invalid_page = self.client.get(self.url, {'page': 'invalid'})
+        self.assertEqual(invalid_page.status_code, 400)
+        self.assertIn('page', invalid_page.data['errors'])
+
+    def test_response_serializes_ordered_customer_safe_image_metadata(self):
+        product = self.make_product('Image Chair')
+        later = ProductImage.objects.create(
+            product=product,
+            image=self.make_image_file('later.jpg'),
+            alt_text='Side view',
+            sort_order=2,
+        )
+        primary = ProductImage.objects.create(
+            product=product,
+            image=self.make_image_file('primary.jpg'),
+            alt_text='Front view',
+            sort_order=0,
+            is_primary=True,
+        )
+
+        response = self.client.get(self.url)
+        item = response.data['products'][0]
+        self.assertEqual([image['id'] for image in item['images']], [primary.pk, later.pk])
+        self.assertEqual(item['images'][0]['alt_text'], 'Front view')
+        self.assertTrue(item['images'][0]['image'].startswith('/media/'))
+        self.assertNotIn('is_deleted', item)
+        self.assertNotIn('stock_quantity', item)
 
 
 class AdminProductDetailUpdateAPITests(TestCase):
@@ -930,7 +1156,10 @@ class AdminProductDetailUpdateAPITests(TestCase):
 
     def test_admin_can_retrieve_product_with_category_and_ordered_images(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1067,7 +1296,10 @@ class AdminProductDetailUpdateAPITests(TestCase):
 class AdminProductImageDeleteAPITests(TestCase):
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1213,7 +1445,10 @@ class AdminProductImageDeleteConcurrencyTests(TransactionTestCase):
 
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1271,7 +1506,10 @@ class AdminProductImageDeleteConcurrencyTests(TransactionTestCase):
 class AdminProductImageUpdateAPITests(TestCase):
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1446,7 +1684,10 @@ class AdminProductImageUploadAPITests(TestCase):
 
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1647,7 +1888,10 @@ class AdminProductImageUploadConcurrencyTests(TransactionTestCase):
 
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1705,7 +1949,10 @@ class AdminProductImageListAPITests(TestCase):
 
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -1820,7 +2067,10 @@ class AdminProductSoftDeleteAPITests(TestCase):
 
     def test_delete_soft_deletes_and_preserves_record_slug_and_images(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(media_override.disable)
         self.addCleanup(self.media_directory.cleanup)
@@ -2373,3 +2623,124 @@ class AdminCategoryAPITests(TestCase):
         self.assertIn('category', response.data['errors'])
         self.assertFalse(category.is_deleted)
         self.assertTrue(category.is_active)
+
+
+class CloudinaryProductImageWorkflowTests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.environment = patch.dict(os.environ, {
+            'CLOUDINARY_CLOUD_NAME': 'test-cloud',
+            'CLOUDINARY_API_KEY': 'test-key',
+            'CLOUDINARY_API_SECRET': 'test-secret',
+        })
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
+        self.remote_assets = {}
+        resource_patcher = patch(
+            'common.storage.cloudinary.api.resource',
+            side_effect=self.get_remote_asset,
+        )
+        upload_patcher = patch(
+            'common.storage.cloudinary.uploader.upload',
+            side_effect=self.upload_remote_asset,
+        )
+        destroy_patcher = patch(
+            'common.storage.cloudinary.uploader.destroy',
+            side_effect=self.delete_remote_asset,
+        )
+        self.resource_mock = resource_patcher.start()
+        self.upload_mock = upload_patcher.start()
+        self.destroy_mock = destroy_patcher.start()
+        self.addCleanup(resource_patcher.stop)
+        self.addCleanup(upload_patcher.stop)
+        self.addCleanup(destroy_patcher.stop)
+
+        admin = User.objects.create_user(
+            username='cloud-product-admin',
+            email='cloud-product-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+        )
+        category = Category.objects.create(name='Cloud Product Image Category')
+        self.product = Product.objects.create(
+            name='Cloud Product Image Product',
+            price=Decimal('25.00'),
+            category=category,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(admin)
+
+    def get_remote_asset(self, public_id, **kwargs):
+        if public_id not in self.remote_assets:
+            raise NotFound('not found')
+        return {
+            'public_id': public_id,
+            'resource_type': 'image',
+            'bytes': 1,
+        }
+
+    def upload_remote_asset(self, file, folder, public_id, **kwargs):
+        complete_public_id = f'{folder}/{public_id}'
+        self.remote_assets[complete_public_id] = True
+        return {
+            'public_id': complete_public_id,
+            'resource_type': 'image',
+            'secure_url': 'https://res.cloudinary.com/test-cloud/image/upload/test.jpg',
+        }
+
+    def delete_remote_asset(self, public_id, **kwargs):
+        self.remote_assets.pop(public_id, None)
+        return {'result': 'ok'}
+
+    @staticmethod
+    def make_image():
+        image_data = BytesIO()
+        Image.new('RGB', (120, 120), color='gray').save(image_data, format='JPEG')
+        return SimpleUploadedFile(
+            'cloud-product.jpg',
+            image_data.getvalue(),
+            content_type='image/jpeg',
+        )
+
+    def test_product_image_upload_and_delete_use_cloudinary_without_local_files(self):
+        response = self.client.post(
+            f'/api/admin/products/{self.product.pk}/images/',
+            {
+                'images': [self.make_image()],
+                'metadata': json.dumps([{'alt_text': 'Front view', 'is_primary': True}]),
+            },
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        image = ProductImage.objects.get(product=self.product)
+        storage = image.image.storage
+        stored_name = image.image.name
+        public_id = storage._asset(stored_name)[3]
+        self.assertIn(public_id, self.remote_assets)
+        self.assertTrue(response.data['images'][0]['image'].startswith(
+            'https://res.cloudinary.com/test-cloud/'
+        ))
+        self.assertEqual(self.upload_mock.call_count, 1)
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            deleted = self.client.delete(
+                f'/api/admin/products/{self.product.pk}/images/{image.pk}/'
+            )
+
+        self.assertEqual(deleted.status_code, 200, deleted.data)
+        self.assertEqual(len(callbacks), 1)
+        self.assertFalse(ProductImage.objects.filter(pk=image.pk).exists())
+        self.assertNotIn(public_id, self.remote_assets)
+        self.assertEqual(self.destroy_mock.call_args.args[0], public_id)
+        self.assertEqual(
+            sum(len(files) for _, _, files in os.walk(self.media_directory.name)),
+            0,
+        )
+        self.product.refresh_from_db()
+        self.assertFalse(self.product.is_published)

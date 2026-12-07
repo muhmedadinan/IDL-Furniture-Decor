@@ -1,15 +1,18 @@
 import hashlib
+import os
 from datetime import timedelta
 from io import BytesIO
 import tempfile
 from unittest.mock import patch
 
+from cloudinary.exceptions import NotFound
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.utils import timezone
+from rest_framework_simplejwt.settings import api_settings
 from PIL import Image
 from rest_framework.response import Response
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
@@ -17,8 +20,16 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from common.storage import CloudinaryImageStorage
 from .models import OTPVerification, PasswordResetToken, User
 from .permissions import IsAdminUser
+
+LOCAL_TEST_STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+    },
+}
 
 
 class _AdminPermissionTestView(APIView):
@@ -207,6 +218,24 @@ class JWTStatusSecurityTests(TestCase):
 
         self.assertEqual(response.status_code, 401)
 
+    def test_invalid_refresh_token_is_rejected(self):
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": "not-a-valid-refresh-token"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_expired_refresh_token_is_rejected(self):
+        refresh = RefreshToken.for_user(self.customer)
+        refresh.set_exp(lifetime=timedelta(seconds=-1))
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": str(refresh)},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 401)
+
     def test_blocked_admin_cannot_refresh_token(self):
         refresh_token, _ = self.issue_tokens(self.admin)
         self.admin.is_blocked = True
@@ -248,6 +277,39 @@ class JWTStatusSecurityTests(TestCase):
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
         profile_response = client.get("/api/accounts/profile/")
         self.assertEqual(profile_response.status_code, 200)
+
+    def test_configured_access_and_refresh_lifetimes(self):
+        refresh = RefreshToken.for_user(self.customer)
+        access = refresh.access_token
+        self.assertEqual(
+            access['exp'] - access['iat'],
+            int(api_settings.ACCESS_TOKEN_LIFETIME.total_seconds()),
+        )
+        self.assertEqual(
+            refresh['exp'] - refresh['iat'],
+            int(api_settings.REFRESH_TOKEN_LIFETIME.total_seconds()),
+        )
+
+    def test_refresh_rotation_returns_new_token_and_revokes_old_token(self):
+        refresh_token, _ = self.issue_tokens(self.customer)
+
+        response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["access"])
+        self.assertTrue(response.data["refresh"])
+        self.assertNotEqual(response.data["refresh"], refresh_token)
+
+        reuse_response = APIClient().post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+        self.assertEqual(reuse_response.status_code, 401)
 
     def test_active_admin_can_refresh_and_use_admin_permission(self):
         refresh_token, _ = self.issue_tokens(self.admin)
@@ -744,7 +806,10 @@ class RegistrationOTPWorkflowTests(TestCase):
 class ProfileImageWorkflowTests(TestCase):
     def setUp(self):
         self.media_directory = tempfile.TemporaryDirectory()
-        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
         media_override.enable()
         self.addCleanup(self.media_directory.cleanup)
         self.addCleanup(media_override.disable)
@@ -956,6 +1021,120 @@ class ProfileImageWorkflowTests(TestCase):
         )
         self.assertEqual(old_password_response.status_code, 401)
         self.assertEqual(login_response.status_code, 200)
+
+
+class CloudinaryProfileImageWorkflowTests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.environment = patch.dict(os.environ, {
+            'CLOUDINARY_CLOUD_NAME': 'test-cloud',
+            'CLOUDINARY_API_KEY': 'test-key',
+            'CLOUDINARY_API_SECRET': 'test-secret',
+        })
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
+        self.remote_assets = {}
+        resource_patcher = patch(
+            'common.storage.cloudinary.api.resource',
+            side_effect=self.get_remote_asset,
+        )
+        upload_patcher = patch(
+            'common.storage.cloudinary.uploader.upload',
+            side_effect=self.upload_remote_asset,
+        )
+        destroy_patcher = patch(
+            'common.storage.cloudinary.uploader.destroy',
+            side_effect=self.delete_remote_asset,
+        )
+        self.resource_mock = resource_patcher.start()
+        self.upload_mock = upload_patcher.start()
+        self.destroy_mock = destroy_patcher.start()
+        self.addCleanup(resource_patcher.stop)
+        self.addCleanup(upload_patcher.stop)
+        self.addCleanup(destroy_patcher.stop)
+
+        self.user = User.objects.create_user(
+            username='cloud-profile-customer',
+            email='cloud-profile@example.com',
+            password='InitialPassword123!',
+            is_active=True,
+            role='customer',
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def get_remote_asset(self, public_id, **kwargs):
+        if public_id not in self.remote_assets:
+            raise NotFound('not found')
+        return {
+            'public_id': public_id,
+            'resource_type': 'image',
+            'bytes': 1,
+        }
+
+    def upload_remote_asset(self, file, folder, public_id, **kwargs):
+        complete_public_id = f'{folder}/{public_id}'
+        self.remote_assets[complete_public_id] = True
+        return {
+            'public_id': complete_public_id,
+            'resource_type': 'image',
+            'secure_url': 'https://res.cloudinary.com/test-cloud/image/upload/test.jpg',
+        }
+
+    def delete_remote_asset(self, public_id, **kwargs):
+        self.remote_assets.pop(public_id, None)
+        return {'result': 'ok'}
+
+    def test_upload_replacement_and_remove_target_the_correct_cloud_assets(self):
+        first = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        storage = self.user.profile_image.storage
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+        self.assertIn(first_public_id, self.remote_assets)
+        self.assertTrue(storage.exists(first_name))
+
+        second = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(second.status_code, 200, second.data)
+        self.user.refresh_from_db()
+        second_name = self.user.profile_image.name
+        second_public_id = CloudinaryImageStorage()._asset(second_name)[3]
+
+        self.assertNotEqual(first_name, second_name)
+        self.assertNotIn(first_public_id, self.remote_assets)
+        self.assertIn(second_public_id, self.remote_assets)
+        self.assertEqual(
+            self.destroy_mock.call_args_list[0].args[0],
+            first_public_id,
+        )
+        self.assertEqual(
+            self.destroy_mock.call_count,
+            1,
+            'Replacing the image must not delete the newly uploaded image.',
+        )
+
+        removed = self.client.delete('/api/accounts/profile/image/')
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.assertNotIn(second_public_id, self.remote_assets)
+        self.assertEqual(self.destroy_mock.call_args_list[1].args[0], second_public_id)
+        self.assertEqual(
+            sum(len(files) for _, _, files in os.walk(self.media_directory.name)),
+            0,
+        )
 
 
 class AdminCustomerManagementAPITests(TestCase):

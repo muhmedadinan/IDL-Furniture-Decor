@@ -17,6 +17,11 @@ const Login = () => {
 
     // Get centralized login function from AuthContext
     const { login } = useAuth();
+    const [sessionMessage] = useState(() => {
+        const message = sessionStorage.getItem("auth_expired_message") || "";
+        sessionStorage.removeItem("auth_expired_message");
+        return message;
+    });
 
     const [formData, setFormData] = useState({
         email: "",
@@ -110,6 +115,12 @@ const Login = () => {
                 {successMessage && (
                     <div className="form-success" role="status">
                         {successMessage}
+                    </div>
+                )}
+
+                {sessionMessage && (
+                    <div className="form-error" role="alert">
+                        {sessionMessage}
                     </div>
                 )}
 
