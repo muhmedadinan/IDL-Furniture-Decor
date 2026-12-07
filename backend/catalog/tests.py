@@ -1,0 +1,2375 @@
+from decimal import Decimal
+from io import BytesIO
+import json
+import os
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
+
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, close_old_connections, connections, models, transaction
+from django.db.models.deletion import ProtectedError
+from django.test import TestCase, TransactionTestCase
+from django.test.utils import override_settings
+from django.utils import timezone
+from PIL import Image
+from rest_framework.test import APIClient
+
+from accounts.models import User
+from .constants import MAX_PRODUCT_IMAGES, MAX_PRODUCT_IMAGE_SIZE
+from .models import Category, Product, ProductImage
+from .serializers import (
+    ProductImageMetadataUpdateSerializer,
+    ProductImageSerializer,
+    ProductSerializer,
+)
+
+
+class CategoryModelTests(TestCase):
+    def test_category_creation_saves_expected_fields(self):
+        category = Category.objects.create(
+            name='Living Room',
+            description='Furniture for living spaces.',
+        )
+
+        self.assertEqual(category.name, 'Living Room')
+        self.assertEqual(category.description, 'Furniture for living spaces.')
+        self.assertTrue(category.is_active)
+        self.assertFalse(category.is_deleted)
+        self.assertIsNotNone(category.created_at)
+        self.assertIsNotNone(category.updated_at)
+
+    def test_slug_is_generated_from_name(self):
+        category = Category.objects.create(name='  Living Room & Decor  ')
+
+        self.assertEqual(category.name, 'Living Room & Decor')
+        self.assertEqual(category.slug, 'living-room-decor')
+
+    def test_slug_is_regenerated_when_category_name_changes(self):
+        category = Category.objects.create(name='Living Room')
+
+        category.name = 'Modern Living Room'
+        category.save(update_fields=['name'])
+        category.refresh_from_db()
+
+        self.assertEqual(category.name, 'Modern Living Room')
+        self.assertEqual(category.slug, 'modern-living-room')
+
+    def test_description_update_retains_existing_slug(self):
+        category = Category.objects.create(
+            name='Living Room',
+            slug='living-room-furniture',
+        )
+
+        category.description = 'Updated description.'
+        category.save(update_fields=['description'])
+        category.refresh_from_db()
+
+        self.assertEqual(category.description, 'Updated description.')
+        self.assertEqual(category.slug, 'living-room-furniture')
+
+    def test_renamed_category_gets_unique_slug_when_generated_slug_collides(self):
+        Category.objects.create(name='Reserved', slug='modern-living-room')
+        category = Category.objects.create(name='Living Room')
+
+        category.name = 'Modern Living Room'
+        category.save(update_fields=['name'])
+        category.refresh_from_db()
+
+        self.assertEqual(category.slug, 'modern-living-room-2')
+
+    def test_renamed_category_does_not_reuse_soft_deleted_slug(self):
+        reserved = Category.objects.create(name='Reserved', slug='modern-living-room')
+        reserved.delete()
+        category = Category.objects.create(name='Living Room')
+
+        category.name = 'Modern Living Room'
+        category.save(update_fields=['name'])
+        category.refresh_from_db()
+
+        self.assertEqual(category.slug, 'modern-living-room-2')
+
+    def test_generated_slug_gets_unique_suffix_after_soft_deletion(self):
+        original = Category.objects.create(name='Living Room')
+        original.delete()
+
+        replacement = Category.objects.create(name='Living Room')
+
+        self.assertEqual(original.slug, 'living-room')
+        self.assertEqual(replacement.slug, 'living-room-2')
+
+    def test_category_names_are_unique_case_insensitively_when_not_deleted(self):
+        Category.objects.create(name='Furniture')
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Category.objects.create(name='fUrNiTuRe', slug='other-furniture')
+
+    def test_slug_is_globally_unique(self):
+        Category.objects.create(name='Living Room', slug='home-furniture')
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Category.objects.create(name='Bedroom', slug='home-furniture')
+
+    def test_soft_delete_preserves_database_record(self):
+        category = Category.objects.create(name='Dining Room')
+
+        category.delete()
+
+        stored_category = Category.objects.get(pk=category.pk)
+        self.assertTrue(stored_category.is_deleted)
+        self.assertFalse(stored_category.is_active)
+
+    def test_instance_delete_is_blocked_by_published_product(self):
+        category = Category.objects.create(name='Published Product Category')
+        Product.objects.create(
+            name='Published Product',
+            price=Decimal('100.00'),
+            category=category,
+            is_published=True,
+            stock_quantity=0,
+        )
+
+        with self.assertRaises(ValidationError):
+            category.delete()
+
+        category.refresh_from_db()
+        self.assertFalse(category.is_deleted)
+        self.assertTrue(category.is_active)
+
+    def test_queryset_delete_is_blocked_by_unpublished_product(self):
+        category = Category.objects.create(name='Unpublished Product Category')
+        Product.objects.create(
+            name='Unpublished Product',
+            price=Decimal('100.00'),
+            category=category,
+            is_published=False,
+            stock_quantity=0,
+        )
+
+        with self.assertRaises(ValidationError):
+            Category.objects.filter(pk=category.pk).delete()
+
+        category.refresh_from_db()
+        self.assertFalse(category.is_deleted)
+        self.assertTrue(category.is_active)
+
+    def test_queryset_update_cannot_bypass_product_dependency_protection(self):
+        category = Category.objects.create(name='Direct Update Category')
+        Product.objects.create(
+            name='Direct Update Product',
+            price=Decimal('100.00'),
+            category=category,
+        )
+
+        with self.assertRaises(ValidationError):
+            Category.objects.filter(pk=category.pk).update(is_deleted=True)
+
+        category.refresh_from_db()
+        self.assertFalse(category.is_deleted)
+        self.assertTrue(category.is_active)
+
+    def test_instance_save_cannot_bypass_product_dependency_protection(self):
+        category = Category.objects.create(name='Save Category')
+        Product.objects.create(
+            name='Save Product',
+            price=Decimal('100.00'),
+            category=category,
+        )
+        category.is_deleted = True
+
+        with self.assertRaises(ValidationError):
+            category.save(update_fields=['is_deleted'])
+
+        category.refresh_from_db()
+        self.assertFalse(category.is_deleted)
+        self.assertTrue(category.is_active)
+
+    def test_category_deletion_succeeds_when_only_soft_deleted_products_reference_it(self):
+        category = Category.objects.create(name='Archived Product Category')
+        product = Product.objects.create(
+            name='Archived Product',
+            price=Decimal('100.00'),
+            category=category,
+            is_published=True,
+        )
+        product.delete()
+
+        category.delete()
+        category.refresh_from_db()
+
+        self.assertTrue(category.is_deleted)
+        self.assertFalse(category.is_active)
+
+    def test_product_cannot_be_created_with_a_soft_deleted_category(self):
+        category = Category.objects.create(name='Deleted Category')
+        category.delete()
+
+        with self.assertRaises(ValidationError):
+            Product.objects.create(
+                name='Late Product',
+                price=Decimal('100.00'),
+                category=category,
+            )
+
+    def test_queryset_delete_soft_deletes_records(self):
+        category = Category.objects.create(name='Lighting')
+
+        deleted_count, deleted_objects = Category.objects.filter(pk=category.pk).delete()
+
+        self.assertEqual(deleted_count, 1)
+        self.assertIn(Category._meta.label, deleted_objects)
+        self.assertTrue(Category.objects.filter(pk=category.pk, is_deleted=True).exists())
+
+    def test_slug_cannot_be_reused_after_soft_deletion(self):
+        original = Category.objects.create(name='Bedroom', slug='bedroom-furniture')
+        original.delete()
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Category.objects.create(name='Guest Bedroom', slug='bedroom-furniture')
+
+    def test_soft_deleted_category_cannot_be_restored_or_activated(self):
+        category = Category.objects.create(name='Office')
+        category.delete()
+        category.refresh_from_db()
+
+        category.is_deleted = False
+        with self.assertRaises(ValidationError):
+            category.save()
+
+        with self.assertRaises(ValidationError):
+            Category.objects.filter(pk=category.pk).update(is_active=True)
+
+        category.refresh_from_db()
+        self.assertTrue(category.is_deleted)
+        self.assertFalse(category.is_active)
+
+
+class ProductModelTests(TestCase):
+    def setUp(self):
+        self.category = Category.objects.create(name='Living Room')
+
+    def create_product(self, **kwargs):
+        values = {
+            'name': 'Lounge Chair',
+            'price': Decimal('1250.00'),
+            'category': self.category,
+        }
+        values.update(kwargs)
+        return Product.objects.create(**values)
+
+    def test_product_creation_uses_inr_decimal_price_and_expected_defaults(self):
+        product = self.create_product(name='  Lounge Chair  ')
+
+        self.assertEqual(product.name, 'Lounge Chair')
+        self.assertEqual(product.price, Decimal('1250.00'))
+        self.assertEqual(product._meta.get_field('price').max_digits, 12)
+        self.assertEqual(product._meta.get_field('price').decimal_places, 2)
+        self.assertEqual(product.stock_quantity, 0)
+        self.assertFalse(product.is_published)
+        self.assertFalse(product.is_deleted)
+        self.assertIsNotNone(product.created_at)
+        self.assertIsNotNone(product.updated_at)
+
+    def test_price_must_be_positive_and_stock_must_be_nonnegative(self):
+        product = Product(
+            name='Invalid Price',
+            price=Decimal('0.00'),
+            category=self.category,
+        )
+        with self.assertRaises(ValidationError):
+            product.full_clean()
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.create(
+                    name='Zero Price',
+                    price=Decimal('0.00'),
+                    category=self.category,
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.create(
+                    name='Negative Stock',
+                    price=Decimal('1.00'),
+                    stock_quantity=-1,
+                    category=self.category,
+                )
+
+    def test_name_is_required_trimmed_and_unique_case_insensitively(self):
+        self.create_product(name='  Side Table  ')
+        duplicate = Product(
+            name='side table',
+            price=Decimal('25.00'),
+            category=self.category,
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                duplicate.save()
+
+        with self.assertRaises(ValidationError):
+            Product.objects.create(name='   ', price=Decimal('25.00'), category=self.category)
+
+    def test_slug_is_generated_and_updated_when_name_changes(self):
+        product = self.create_product(name='Oak Side Table')
+        self.assertEqual(product.slug, 'oak-side-table')
+
+        product.name = 'Modern Oak Side Table'
+        product.save(update_fields=['name'])
+        product.refresh_from_db()
+        self.assertEqual(product.slug, 'modern-oak-side-table')
+
+        product.description = 'Solid oak table.'
+        product.save(update_fields=['description'])
+        product.refresh_from_db()
+        self.assertEqual(product.slug, 'modern-oak-side-table')
+
+    def test_slug_collision_suffix_checks_soft_deleted_products(self):
+        reserved = self.create_product(name='Reserved Item', slug='modern-oak-table')
+        reserved.delete()
+        product = self.create_product(name='Oak Table')
+
+        product.name = 'Modern Oak Table'
+        product.save(update_fields=['name'])
+        product.refresh_from_db()
+
+        self.assertEqual(product.slug, 'modern-oak-table-2')
+
+    def test_slug_collision_suffix_checks_existing_products(self):
+        self.create_product(name='Reserved Item', slug='modern-oak-table')
+        product = self.create_product(name='Oak Table')
+
+        product.name = 'Modern Oak Table'
+        product.save(update_fields=['name'])
+        product.refresh_from_db()
+
+        self.assertEqual(product.slug, 'modern-oak-table-2')
+
+    def test_product_requires_a_category_and_protects_physical_category_deletion(self):
+        product = Product(name='No Category', price=Decimal('10.00'))
+        with self.assertRaises(ValidationError):
+            product.full_clean()
+
+        self.create_product()
+        with self.assertRaises(ProtectedError):
+            models.Model.delete(self.category)
+
+    def test_inactive_category_cannot_be_assigned_to_a_new_product(self):
+        self.category.is_active = False
+        self.category.save(update_fields=['is_active'])
+
+        with self.assertRaises(ValidationError) as raised:
+            self.create_product(name='Inactive Category Product')
+
+        self.assertIn('category', raised.exception.message_dict)
+
+    def test_product_cannot_be_reassigned_to_an_inactive_category(self):
+        product = self.create_product(name='Reassign Category Product')
+        inactive_category = Category.objects.create(
+            name='Inactive Destination',
+            is_active=False,
+        )
+        product.category = inactive_category
+
+        with self.assertRaises(ValidationError) as raised:
+            product.save()
+
+        self.assertIn('category', raised.exception.message_dict)
+        product.refresh_from_db()
+        self.assertEqual(product.category, self.category)
+
+    def test_product_soft_delete_keeps_record_and_slug_and_prevents_restore(self):
+        product = self.create_product(is_published=True)
+        slug = product.slug
+
+        product.delete()
+        product.refresh_from_db()
+
+        self.assertTrue(product.is_deleted)
+        self.assertFalse(product.is_published)
+        self.assertEqual(product.slug, slug)
+        self.assertTrue(Product.objects.filter(pk=product.pk).exists())
+
+        product.is_deleted = False
+        with self.assertRaises(ValidationError):
+            product.save()
+
+
+class ProductImageModelTests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(self.media_directory.cleanup)
+        self.addCleanup(media_override.disable)
+        self.category = Category.objects.create(name='Bedroom')
+        self.product = Product.objects.create(
+            name='Bed Frame',
+            price=Decimal('999.00'),
+            category=self.category,
+        )
+
+    @staticmethod
+    def make_image(name='product.jpg', image_format='JPEG', size=(120, 120), exif=None):
+        image_data = BytesIO()
+        image = Image.new('RGB', size, color=(120, 120, 120))
+        save_options = {}
+        if exif:
+            exif_data = Image.Exif()
+            for key, value in exif.items():
+                exif_data[key] = value
+            save_options['exif'] = exif_data
+        image.save(image_data, format=image_format, **save_options)
+        content_types = {
+            'JPEG': 'image/jpeg',
+            'PNG': 'image/png',
+            'WEBP': 'image/webp',
+        }
+        return SimpleUploadedFile(name, image_data.getvalue(), content_type=content_types.get(image_format, 'image/png'))
+
+    def test_product_images_are_related_ordered_and_stored_with_safe_names(self):
+        later = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_image('customer-name.jpg'),
+            sort_order=4,
+        )
+        first = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_image('another-name.jpg'),
+            sort_order=1,
+            is_primary=True,
+            alt_text='Bed frame detail',
+        )
+
+        self.assertEqual(list(self.product.images.all()), [first, later])
+        self.assertEqual(first.alt_text, 'Bed frame detail')
+        self.assertTrue(first.image.name.startswith(f'product_images/product_{self.product.id}/'))
+        self.assertNotIn('customer-name', os.path.basename(first.image.name))
+        self.assertTrue(first.image.storage.exists(first.image.name))
+        self.assertTrue(first.is_primary)
+
+    def test_one_primary_image_per_product_is_enforced(self):
+        primary = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_image('primary.jpg'),
+            is_primary=True,
+        )
+        other = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_image('other.jpg'),
+        )
+
+        other.is_primary = True
+        with self.assertRaises(ValidationError):
+            other.save()
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ProductImage.objects.filter(pk=other.pk).update(is_primary=True)
+
+        primary.refresh_from_db()
+        self.assertTrue(primary.is_primary)
+
+    def test_maximum_product_image_count_is_enforced(self):
+        for index in range(MAX_PRODUCT_IMAGES):
+            ProductImage.objects.create(
+                product=self.product,
+                image=self.make_image(f'image-{index}.jpg'),
+                sort_order=index,
+            )
+
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(
+                product=self.product,
+                image=self.make_image('ninth.jpg'),
+            )
+
+        self.assertEqual(self.product.images.count(), MAX_PRODUCT_IMAGES)
+
+    def test_image_upload_is_reencoded_and_exif_orientation_is_applied(self):
+        upload = self.make_image(
+            'with-orientation.jpg',
+            size=(120, 200),
+            exif={274: 6},
+        )
+        product_image = ProductImage.objects.create(product=self.product, image=upload)
+
+        with Image.open(product_image.image.path) as stored_image:
+            self.assertEqual(stored_image.size, (200, 120))
+            self.assertNotIn('exif', stored_image.info)
+
+    def test_png_and_webp_images_are_accepted(self):
+        for image_format, extension in (('PNG', 'png'), ('WEBP', 'webp')):
+            with self.subTest(image_format=image_format):
+                image = ProductImage.objects.create(
+                    product=self.product,
+                    image=self.make_image(f'catalog-image.{extension}', image_format=image_format),
+                )
+                self.assertTrue(image.image.name.endswith(f'.{extension}'))
+                self.assertTrue(image.image.storage.exists(image.image.name))
+
+    def test_invalid_image_content_extension_size_and_dimensions_are_rejected(self):
+        invalid_content = SimpleUploadedFile('broken.jpg', b'not an image', content_type='image/jpeg')
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(product=self.product, image=invalid_content)
+
+        mismatched_extension = self.make_image('wrong.jpg', image_format='PNG')
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(product=self.product, image=mismatched_extension)
+
+        oversized = SimpleUploadedFile(
+            'oversized.jpg',
+            b'x' * (MAX_PRODUCT_IMAGE_SIZE + 1),
+            content_type='image/jpeg',
+        )
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(product=self.product, image=oversized)
+
+        too_small = self.make_image('too-small.jpg', size=(99, 120))
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(product=self.product, image=too_small)
+
+        too_large = self.make_image('too-large.png', image_format='PNG', size=(4001, 100))
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(product=self.product, image=too_large)
+
+    def test_animated_png_is_rejected(self):
+        image_data = BytesIO()
+        first = Image.new('RGB', (120, 120), color='black')
+        second = Image.new('RGB', (120, 120), color='white')
+        first.save(
+            image_data,
+            format='PNG',
+            save_all=True,
+            append_images=[second],
+            duration=100,
+            loop=0,
+        )
+        animated = SimpleUploadedFile(
+            'animated.png',
+            image_data.getvalue(),
+            content_type='image/png',
+        )
+
+        with self.assertRaises(ValidationError):
+            ProductImage.objects.create(product=self.product, image=animated)
+
+
+class ProductSerializerTests(TestCase):
+    def setUp(self):
+        self.category = Category.objects.create(name='Serializer Category')
+
+    def data(self, **overrides):
+        result = {
+            'name': 'Oak Chair', 'price': '120.50',
+            'category': self.category.pk, 'stock_quantity': 2,
+        }
+        result.update(overrides)
+        return result
+
+    def test_valid_data_trims_name_and_saves_with_model_slug(self):
+        serializer = ProductSerializer(data=self.data(name='  Oak Chair  '))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        product = serializer.save()
+        self.assertEqual(product.name, 'Oak Chair')
+        self.assertEqual(product.slug, 'oak-chair')
+        self.assertEqual(product.price, Decimal('120.50'))
+
+    def test_missing_empty_and_whitespace_names_are_rejected(self):
+        missing = self.data()
+        del missing['name']
+        for data in (missing, self.data(name=''), self.data(name='   ')):
+            serializer = ProductSerializer(data=data)
+            self.assertFalse(serializer.is_valid())
+            self.assertIn('name', serializer.errors)
+
+    def test_names_without_unicode_letters_are_rejected(self):
+        for name in ('---??,,,..@!%&*', '@@@###', '123456!!!'):
+            with self.subTest(name=name):
+                serializer = ProductSerializer(data=self.data(name=name))
+                self.assertFalse(serializer.is_valid())
+                self.assertIn('name', serializer.errors)
+
+    def test_english_numeric_punctuation_and_malayalam_names_are_accepted(self):
+        names = (
+            'Wooden Chair', 'Chair 2026', 'Modern Office Desk',
+            'Wooden Chair - Premium', 'Wooden Chair (Brown)',
+            '3-in-1 Storage Rack', 'മരം കൊണ്ടുള്ള കസേര',
+        )
+        for index, name in enumerate(names):
+            with self.subTest(name=name):
+                serializer = ProductSerializer(data=self.data(name=name))
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+                # Each name is independent; the serializer validates without saving.
+                self.assertEqual(serializer.validated_data['name'], name)
+
+    def test_duplicate_name_is_case_insensitive_and_non_deleted_only(self):
+        Product.objects.create(name='Oak Chair', price='10.00', category=self.category)
+        serializer = ProductSerializer(data=self.data(name='oAK cHair'))
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('name', serializer.errors)
+
+    def test_duplicate_validation_still_trims_surrounding_whitespace(self):
+        Product.objects.create(name='Oak Chair', price='10.00', category=self.category)
+        serializer = ProductSerializer(data=self.data(name='  oAK cHair  '))
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('name', serializer.errors)
+
+    def test_price_and_stock_validation(self):
+        self.assertTrue(ProductSerializer(data=self.data(price='0.01')).is_valid())
+        for price in ('0.00', '-1.00', '1.001'):
+            serializer = ProductSerializer(data=self.data(price=price))
+            self.assertFalse(serializer.is_valid())
+            self.assertIn('price', serializer.errors)
+        self.assertTrue(ProductSerializer(data=self.data(stock_quantity=0)).is_valid())
+        serializer = ProductSerializer(data=self.data(stock_quantity=-1))
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('stock_quantity', serializer.errors)
+
+    def test_only_active_non_deleted_categories_can_be_assigned(self):
+        inactive = Category.objects.create(name='Inactive Category', is_active=False)
+        deleted = Category.objects.create(name='Deleted Category')
+        deleted.delete()
+        for category in (inactive, deleted):
+            serializer = ProductSerializer(data=self.data(category=category.pk))
+            self.assertFalse(serializer.is_valid())
+            self.assertIn('category', serializer.errors)
+
+    def test_patch_preserves_omitted_category_and_rejects_invalid_category(self):
+        product = Product.objects.create(name='Existing Chair', price='10.00', category=self.category)
+        serializer = ProductSerializer(product, data={'description': 'Updated'}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.save().category_id, self.category.pk)
+        inactive = Category.objects.create(name='Inactive', is_active=False)
+        serializer = ProductSerializer(product, data={'category': inactive.pk}, partial=True)
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('category', serializer.errors)
+
+    def test_slug_deleted_state_and_internal_fields_are_protected(self):
+        for field, value in (('slug', 'client-slug'), ('is_deleted', True),
+                             ('created_at', '2020-01-01T00:00:00Z')):
+            serializer = ProductSerializer(data=self.data(**{field: value}))
+            self.assertFalse(serializer.is_valid())
+            self.assertIn(field, serializer.errors)
+
+
+class ProductImageSerializerTests(TestCase):
+    def setUp(self):
+        self.temp_media = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.temp_media.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.temp_media.cleanup)
+        category = Category.objects.create(name='Image Category')
+        self.product = Product.objects.create(name='Image Product', price='10.00', category=category)
+
+    @staticmethod
+    def make_image(name='image.jpg', fmt='JPEG', size=(120, 120)):
+        data = BytesIO()
+        Image.new('RGB', size).save(data, format=fmt)
+        mime = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}[fmt]
+        return SimpleUploadedFile(name, data.getvalue(), content_type=mime)
+
+    def data(self, **overrides):
+        result = {'product': self.product.pk, 'image': self.make_image(),
+                  'alt_text': 'Product image', 'sort_order': 2, 'is_primary': False}
+        result.update(overrides)
+        return result
+
+    def test_jpeg_png_and_webp_are_accepted(self):
+        for fmt, name in (('JPEG', 'x.jpg'), ('PNG', 'x.png'), ('WEBP', 'x.webp')):
+            serializer = ProductImageSerializer(data=self.data(image=self.make_image(name, fmt)))
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_corrupt_unsupported_oversized_and_invalid_dimensions_rejected(self):
+        corrupt = SimpleUploadedFile('broken.jpg', b'not-image', content_type='image/jpeg')
+        unsupported = self.make_image('x.gif', 'GIF')
+        oversized = SimpleUploadedFile('big.jpg', b'x' * (MAX_PRODUCT_IMAGE_SIZE + 1), content_type='image/jpeg')
+        small = self.make_image('small.jpg', size=(99, 120))
+        large = self.make_image('large.png', 'PNG', size=(4001, 100))
+        for image in (corrupt, unsupported, oversized, small, large):
+            serializer = ProductImageSerializer(data=self.data(image=image))
+            self.assertFalse(serializer.is_valid(), image.name)
+            self.assertIn('image', serializer.errors)
+
+    def test_animated_image_is_rejected(self):
+        data = BytesIO()
+        first = Image.new('RGB', (120, 120), color='black')
+        second = Image.new('RGB', (120, 120), color='white')
+        first.save(data, format='PNG', save_all=True, append_images=[second], duration=100, loop=0)
+        animated = SimpleUploadedFile('animated.png', data.getvalue(), content_type='image/png')
+        serializer = ProductImageSerializer(data=self.data(image=animated))
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('image', serializer.errors)
+
+    def test_count_primary_and_metadata_validation(self):
+        for index in range(MAX_PRODUCT_IMAGES):
+            ProductImage.objects.create(product=self.product, image=self.make_image(f'{index}.jpg'))
+        serializer = ProductImageSerializer(data=self.data())
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('product', serializer.errors)
+
+        ProductImage.objects.all().delete()
+        ProductImage.objects.create(product=self.product, image=self.make_image('primary.jpg'), is_primary=True)
+        serializer = ProductImageSerializer(data=self.data(is_primary=True))
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('is_primary', serializer.errors)
+
+        serializer = ProductImageSerializer(data=self.data(alt_text=' Detail ', sort_order=3))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data['alt_text'], 'Detail')
+        self.assertEqual(serializer.validated_data['sort_order'], 3)
+
+
+class AdminProductListAPITests(TestCase):
+    url = '/api/admin/products/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='product-list-admin', email='product-list-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-list-customer', email='product-list-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        self.category = Category.objects.create(name='Furniture')
+
+    def make_product(self, name='Oak Chair', **kwargs):
+        fields = {
+            'name': name, 'price': Decimal('100.00'), 'category': self.category,
+        }
+        fields.update(kwargs)
+        return Product.objects.create(**fields)
+
+    def test_admin_lists_products_and_includes_publication_states(self):
+        published = self.make_product('Published Chair', is_published=True)
+        unpublished = self.make_product('Draft Table', is_published=False)
+
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        returned_ids = {item['id'] for item in response.data['products']}
+        self.assertEqual(returned_ids, {published.id, unpublished.id})
+        self.assertEqual(response.data['message'], 'Products retrieved successfully.')
+
+    def test_unauthenticated_and_customer_access_are_rejected(self):
+        self.assertEqual(APIClient().get(self.url).status_code, 401)
+        self.assertEqual(self.customer_client.get(self.url).status_code, 403)
+
+    def test_soft_deleted_products_are_excluded(self):
+        visible = self.make_product('Visible Product')
+        deleted = self.make_product('Deleted Product')
+        deleted.delete()
+
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['products'][0]['id'], visible.id)
+
+    def test_products_in_inactive_categories_remain_visible(self):
+        product = self.make_product('Inactive Category Product')
+        self.category.is_active = False
+        self.category.save(update_fields=['is_active'])
+
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['products'][0]['id'], product.id)
+        self.assertFalse(response.data['products'][0]['category']['is_active'])
+
+    def test_search_matches_name_slug_partially_and_case_insensitively(self):
+        name_match = self.make_product('Modern Oak Table')
+        slug_match = self.make_product('Other Item', slug='Living-Room-Set')
+        self.make_product('Unrelated')
+
+        for term, expected_id in (
+            ('MODERN OAK', name_match.id),
+            ('room-SE', slug_match.id),
+        ):
+            with self.subTest(search=term):
+                response = self.admin_client.get(self.url, {'search': f'  {term}  '})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['count'], 1)
+                self.assertEqual(response.data['products'][0]['id'], expected_id)
+
+    def test_category_publication_and_stock_filters(self):
+        second_category = Category.objects.create(name='Lighting')
+        matching = self.make_product(
+            'Available', category=second_category, is_published=True, stock_quantity=4,
+        )
+        self.make_product('Unavailable', is_published=False, stock_quantity=0)
+
+        combinations = (
+            ({'category': second_category.pk}, matching.id),
+            ({'is_published': 'true'}, matching.id),
+            ({'stock_status': 'in_stock'}, matching.id),
+            ({'stock_status': 'out_of_stock'}, None),
+        )
+        for params, expected in combinations:
+            with self.subTest(params=params):
+                response = self.admin_client.get(self.url, params)
+                self.assertEqual(response.status_code, 200)
+                ids = [item['id'] for item in response.data['products']]
+                if expected is None:
+                    self.assertEqual(len(ids), 1)
+                else:
+                    self.assertEqual(ids, [expected])
+
+        response = self.admin_client.get(self.url, {'is_published': 'false'})
+        self.assertEqual(response.data['count'], 1)
+
+    def test_invalid_filters_and_pagination_values_return_field_errors(self):
+        for params, field in (
+            ({'category': 'abc'}, 'category'),
+            ({'category': '0'}, 'category'),
+            ({'is_published': 'sometimes'}, 'is_published'),
+            ({'stock_status': 'low_stock'}, 'stock_status'),
+            ({'page': 'nope'}, 'page'),
+            ({'page_size': 'nope'}, 'page_size'),
+            ({'page_size': '0'}, 'page_size'),
+        ):
+            with self.subTest(params=params):
+                response = self.admin_client.get(self.url, params)
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(response.data['success'])
+                self.assertIn(field, response.data['errors'])
+
+    def test_pagination_defaults_custom_page_size_and_maximum(self):
+        for index in range(12):
+            self.make_product(f'Page Product {index}')
+
+        default_response = self.admin_client.get(self.url)
+        custom_response = self.admin_client.get(self.url, {'page': 2, 'page_size': 5})
+        self.assertEqual(default_response.data['page_size'], 10)
+        self.assertEqual(len(default_response.data['products']), 10)
+        self.assertEqual(custom_response.data['page'], 2)
+        self.assertEqual(custom_response.data['page_size'], 5)
+        self.assertEqual(len(custom_response.data['products']), 5)
+
+        for index in range(89):
+            self.make_product(f'Max Product {index}')
+        maximum_response = self.admin_client.get(self.url, {'page_size': 1000})
+        self.assertEqual(maximum_response.status_code, 200)
+        self.assertEqual(maximum_response.data['page_size'], 100)
+        self.assertEqual(len(maximum_response.data['products']), 100)
+
+    def test_newest_first_ordering_uses_id_as_tie_breaker(self):
+        first = self.make_product('First')
+        second = self.make_product('Second')
+        tie = timezone.now()
+        Product.objects.filter(pk__in=[first.pk, second.pk]).update(created_at=tie)
+
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(
+            [item['id'] for item in response.data['products']],
+            sorted([first.pk, second.pk], reverse=True),
+        )
+
+    def test_product_images_are_returned_in_model_order(self):
+        self.temp_media = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.temp_media.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.temp_media.cleanup)
+        product = self.make_product('Product with Images')
+        low = ProductImage.objects.create(
+            product=product, image=ProductImageSerializerTests.make_image('low.jpg'),
+            sort_order=1,
+        )
+        high = ProductImage.objects.create(
+            product=product, image=ProductImageSerializerTests.make_image('high.jpg'),
+            sort_order=5, is_primary=True,
+        )
+
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        item = response.data['products'][0]
+        self.assertEqual([image['id'] for image in item['images']], [low.id, high.id])
+        self.assertEqual([image['sort_order'] for image in item['images']], [1, 5])
+        self.assertEqual(item['category']['id'], self.category.id)
+
+
+class AdminProductDetailUpdateAPITests(TestCase):
+    list_url = '/api/admin/products/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='product-detail-admin', email='product-detail-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-detail-customer', email='product-detail-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        self.category = Category.objects.create(name='Detail Category')
+        self.product = Product.objects.create(
+            name='Walnut Table', price=Decimal('250.00'), category=self.category,
+            description='Original description', stock_quantity=7, is_published=True,
+        )
+
+    def detail_url(self, product_id=None):
+        return f'{self.list_url}{product_id or self.product.pk}/'
+
+    def test_admin_can_retrieve_product_with_category_and_ordered_images(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        later = ProductImage.objects.create(
+            product=self.product,
+            image=ProductImageSerializerTests.make_image('later.jpg'),
+            sort_order=4,
+        )
+        first = ProductImage.objects.create(
+            product=self.product,
+            image=ProductImageSerializerTests.make_image('first.jpg'),
+            sort_order=1,
+            is_primary=True,
+        )
+
+        response = self.admin_client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['product']['category']['id'], self.category.id)
+        self.assertEqual(
+            [image['id'] for image in response.data['product']['images']],
+            [first.id, later.id],
+        )
+
+    def test_detail_permissions_and_missing_or_soft_deleted_products(self):
+        self.assertEqual(APIClient().get(self.detail_url()).status_code, 401)
+        self.assertEqual(self.customer_client.get(self.detail_url()).status_code, 403)
+        self.assertEqual(self.admin_client.get(self.detail_url(999999)).status_code, 404)
+
+        self.product.delete()
+        self.assertEqual(self.admin_client.get(self.detail_url()).status_code, 404)
+        self.assertEqual(
+            self.admin_client.patch(self.detail_url(), {'description': 'No'}, format='json').status_code,
+            404,
+        )
+
+    def test_patch_updates_all_supported_fields_and_regenerates_slug(self):
+        new_category = Category.objects.create(name='Updated Category')
+        response = self.admin_client.patch(
+            self.detail_url(),
+            {
+                'name': 'Modern Walnut Table',
+                'description': 'New description',
+                'price': '400.50',
+                'category': new_category.pk,
+                'stock_quantity': 12,
+                'is_published': False,
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['product']['name'], 'Modern Walnut Table')
+        self.assertEqual(response.data['product']['slug'], 'modern-walnut-table')
+        self.assertEqual(response.data['product']['description'], 'New description')
+        self.assertEqual(response.data['product']['price'], '400.50')
+        self.assertEqual(response.data['product']['category']['id'], new_category.id)
+        self.assertEqual(response.data['product']['stock_quantity'], 12)
+        self.assertFalse(response.data['product']['is_published'])
+
+    def test_partial_description_update_preserves_omitted_fields_and_slug(self):
+        old_slug = self.product.slug
+        response = self.admin_client.patch(
+            self.detail_url(), {'description': 'Only description changed'}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['product']['slug'], old_slug)
+        self.assertEqual(response.data['product']['price'], '250.00')
+        self.assertEqual(response.data['product']['category']['id'], self.category.id)
+        self.assertEqual(response.data['product']['stock_quantity'], 7)
+        self.assertTrue(response.data['product']['is_published'])
+
+    def test_patch_uses_unicode_name_validation_and_accepts_malayalam(self):
+        for name in ('മരം കൊണ്ടുള്ള കസേര', 'Wooden Chair - Premium', 'Chair 2026'):
+            response = self.admin_client.patch(
+                self.detail_url(), {'name': name}, format='json',
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+
+    def test_patch_rejects_punctuation_only_and_number_only_names(self):
+        for name in ('---??,,,..@!%&*', '@@@###', '123456!!!'):
+            response = self.admin_client.patch(
+                self.detail_url(), {'name': name}, format='json',
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('name', response.data['errors'])
+
+    def test_patch_rejects_duplicate_names_case_insensitively(self):
+        Product.objects.create(
+            name='Another Product', price=Decimal('15.00'), category=self.category,
+        )
+        response = self.admin_client.patch(
+            self.detail_url(), {'name': '  aNOTHer pRODUCT '}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('name', response.data['errors'])
+
+    def test_patch_rejects_invalid_price_stock_and_category(self):
+        deleted_category = Category.objects.create(name='Deleted Target Category')
+        deleted_category.delete()
+        inactive_category = Category.objects.create(name='Inactive Target Category', is_active=False)
+        invalid_updates = (
+            ({'price': '0'}, 'price'),
+            ({'price': '-2.00'}, 'price'),
+            ({'stock_quantity': -1}, 'stock_quantity'),
+            ({'category': inactive_category.pk}, 'category'),
+            ({'category': deleted_category.pk}, 'category'),
+        )
+        for data, field in invalid_updates:
+            with self.subTest(data=data):
+                response = self.admin_client.patch(self.detail_url(), data, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data['errors'])
+
+    def test_patch_rejects_protected_fields_and_wrong_roles(self):
+        for field, value in (
+            ('id', 500), ('slug', 'client-slug'), ('is_deleted', True),
+            ('created_at', '2020-01-01T00:00:00Z'),
+            ('updated_at', '2020-01-01T00:00:00Z'),
+        ):
+            response = self.admin_client.patch(
+                self.detail_url(), {field: value}, format='json',
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn(field, response.data['errors'])
+
+        self.assertEqual(APIClient().patch(self.detail_url(), {'description': 'x'}, format='json').status_code, 401)
+        self.assertEqual(self.customer_client.patch(self.detail_url(), {'description': 'x'}, format='json').status_code, 403)
+
+
+class AdminProductImageDeleteAPITests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.admin = User.objects.create_user(
+            username='product-image-delete-admin', email='product-image-delete-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-image-delete-customer', email='product-image-delete-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        category = Category.objects.create(name='Image Delete Category')
+        self.product = Product.objects.create(
+            name='Image Delete Product', price=Decimal('30.00'), category=category,
+        )
+        self.other_product = Product.objects.create(
+            name='Other Image Delete Product', price=Decimal('35.00'), category=category,
+        )
+        self.primary = self.make_image('primary-delete.jpg', 0, True)
+        self.secondary = self.make_image('secondary-delete.jpg', 1)
+        self.third = self.make_image('third-delete.jpg', 2)
+
+    def make_image(self, filename, sort_order, is_primary=False, product=None):
+        return ProductImage.objects.create(
+            product=product or self.product,
+            image=ProductImageSerializerTests.make_image(filename),
+            alt_text=filename,
+            sort_order=sort_order,
+            is_primary=is_primary,
+        )
+
+    def url(self, product_id=None, image_id=None):
+        return (
+            f'/api/admin/products/{product_id or self.product.pk}/images/'
+            f'{image_id or self.secondary.pk}/'
+        )
+
+    def delete_committed(self, url):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.admin_client.delete(url)
+
+    def test_non_primary_delete_preserves_primary_and_removes_record_and_file(self):
+        stored_name = self.secondary.image.name
+        storage = self.secondary.image.storage
+
+        response = self.delete_committed(self.url(image_id=self.secondary.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertTrue(response.data['image']['deleted'])
+        self.assertFalse(ProductImage.objects.filter(pk=self.secondary.pk).exists())
+        self.primary.refresh_from_db()
+        self.assertTrue(self.primary.is_primary)
+        self.assertFalse(storage.exists(stored_name))
+
+    def test_primary_delete_promotes_lowest_order_remaining_image(self):
+        response = self.delete_committed(self.url(image_id=self.primary.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(ProductImage.objects.filter(pk=self.primary.pk).exists())
+        self.secondary.refresh_from_db()
+        self.third.refresh_from_db()
+        self.assertTrue(self.secondary.is_primary)
+        self.assertFalse(self.third.is_primary)
+        self.assertEqual(
+            ProductImage.objects.filter(product=self.product, is_primary=True).count(),
+            1,
+        )
+        self.assertEqual(response.data['image']['promoted_primary_image_id'], self.secondary.pk)
+
+    def test_deleting_only_image_leaves_product_without_images_or_primary(self):
+        self.secondary.delete()
+        self.third.delete()
+
+        response = self.delete_committed(self.url(image_id=self.primary.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(ProductImage.objects.filter(product=self.product).exists())
+        self.assertFalse(ProductImage.objects.filter(product=self.product, is_primary=True).exists())
+
+    def test_product_with_no_images_returns_404_for_image_id(self):
+        self.primary.delete()
+        self.secondary.delete()
+        self.third.delete()
+        response = self.admin_client.delete(self.url(image_id=999999))
+        self.assertEqual(response.status_code, 404)
+
+    def test_shared_file_is_not_deleted_while_another_image_references_it(self):
+        shared_name = self.secondary.image.name
+        shared_storage = self.secondary.image.storage
+        shared_reference = ProductImage.objects.create(
+            product=self.other_product,
+            image=shared_name,
+            alt_text='Shared storage reference',
+            sort_order=0,
+        )
+
+        response = self.delete_committed(self.url(image_id=self.secondary.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(ProductImage.objects.filter(pk=shared_reference.pk).exists())
+        self.assertTrue(shared_storage.exists(shared_name))
+
+    def test_rollback_restores_record_and_does_not_remove_file(self):
+        stored_name = self.primary.image.name
+        storage = self.primary.image.storage
+        callbacks = []
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with transaction.atomic():
+                response = self.admin_client.delete(self.url(image_id=self.primary.pk))
+                self.assertEqual(response.status_code, 200)
+                transaction.set_rollback(True)
+
+        self.primary.refresh_from_db()
+        self.assertTrue(ProductImage.objects.filter(pk=self.primary.pk).exists())
+        self.assertTrue(self.primary.is_primary)
+        self.assertTrue(storage.exists(stored_name))
+        self.assertEqual(callbacks, [])
+
+    def test_missing_and_unrelated_objects_return_404(self):
+        self.assertEqual(self.admin_client.delete(self.url(product_id=999999)).status_code, 404)
+        self.assertEqual(self.admin_client.delete(self.url(image_id=999999)).status_code, 404)
+        self.assertEqual(
+            self.admin_client.delete(
+                self.url(product_id=self.other_product.pk, image_id=self.secondary.pk),
+            ).status_code,
+            404,
+        )
+        self.product.delete()
+        self.assertEqual(self.admin_client.delete(self.url()).status_code, 404)
+
+    def test_permissions_require_admin(self):
+        self.assertEqual(APIClient().delete(self.url()).status_code, 401)
+        self.assertEqual(self.customer_client.delete(self.url()).status_code, 403)
+
+
+class AdminProductImageDeleteConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.admin = User.objects.create_user(
+            username='product-image-delete-concurrent-admin',
+            email='product-image-delete-concurrent-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        category = Category.objects.create(name='Concurrent Image Delete Category')
+        self.product = Product.objects.create(
+            name='Concurrent Image Delete Product', price=Decimal('30.00'), category=category,
+        )
+        self.primary = self.create_image('concurrent-primary.jpg', 0, True)
+        self.secondary = self.create_image('concurrent-secondary.jpg', 1)
+
+    def create_image(self, filename, sort_order, is_primary=False):
+        return ProductImage.objects.create(
+            product=self.product,
+            image=ProductImageSerializerTests.make_image(filename),
+            sort_order=sort_order,
+            is_primary=is_primary,
+        )
+
+    def run_request(self, barrier, path, method):
+        close_old_connections()
+        try:
+            client = APIClient()
+            client.force_authenticate(self.admin)
+            barrier.wait(timeout=15)
+            if method == 'delete':
+                return client.delete(path)
+            return client.patch(path, {'is_primary': True}, format='json')
+        finally:
+            connections.close_all()
+
+    def test_concurrent_primary_delete_and_change_keep_single_primary(self):
+        barrier = Barrier(2)
+        delete_path = f'/api/admin/products/{self.product.pk}/images/{self.primary.pk}/'
+        patch_path = f'/api/admin/products/{self.product.pk}/images/{self.secondary.pk}/'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            delete_future = executor.submit(self.run_request, barrier, delete_path, 'delete')
+            patch_future = executor.submit(self.run_request, barrier, patch_path, 'patch')
+            responses = [delete_future.result(timeout=60), patch_future.result(timeout=60)]
+
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        self.assertFalse(ProductImage.objects.filter(pk=self.primary.pk).exists())
+        self.assertEqual(
+            ProductImage.objects.filter(product=self.product, is_primary=True).count(),
+            1,
+        )
+        self.secondary.refresh_from_db()
+        self.assertTrue(self.secondary.is_primary)
+
+
+class AdminProductImageUpdateAPITests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.admin = User.objects.create_user(
+            username='product-image-update-admin', email='product-image-update-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-image-update-customer', email='product-image-update-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        category = Category.objects.create(name='Image Update Category')
+        self.product = Product.objects.create(
+            name='Image Update Product', price=Decimal('30.00'), category=category,
+        )
+        self.other_product = Product.objects.create(
+            name='Other Image Update Product', price=Decimal('35.00'), category=category,
+        )
+        self.primary = self.make_image('primary.jpg', 0, is_primary=True)
+        self.secondary = self.make_image('secondary.jpg', 1)
+        self.third = self.make_image('third.jpg', 2)
+
+    def make_image(self, filename, sort_order, is_primary=False, product=None):
+        return ProductImage.objects.create(
+            product=product or self.product,
+            image=ProductImageSerializerTests.make_image(filename),
+            alt_text=filename,
+            sort_order=sort_order,
+            is_primary=is_primary,
+        )
+
+    def url(self, product_id=None, image_id=None):
+        return (
+            f'/api/admin/products/{product_id or self.product.pk}/images/'
+            f'{image_id or self.secondary.pk}/'
+        )
+
+    def test_alt_text_sort_order_and_multiple_field_updates_preserve_omitted_fields(self):
+        original_file = self.secondary.image.name
+        original_url = self.admin_client.get(
+            f'/api/admin/products/{self.product.pk}/images/'
+        ).data['images'][1]['image']
+        response = self.admin_client.patch(
+            self.url(),
+            {'alt_text': 'Updated alt', 'sort_order': 9},
+            format='json',
+        )
+        self.secondary.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.secondary.alt_text, 'Updated alt')
+        self.assertEqual(self.secondary.sort_order, 9)
+        self.assertFalse(self.secondary.is_primary)
+        self.assertEqual(self.secondary.image.name, original_file)
+        self.assertEqual(response.data['image']['image'], original_url)
+        self.assertTrue(self.secondary.image.storage.exists(original_file))
+
+        partial = self.admin_client.patch(
+            self.url(), {'alt_text': 'Alt only'}, format='json',
+        )
+        self.assertEqual(partial.status_code, 200)
+        self.assertEqual(partial.data['image']['sort_order'], 9)
+        self.assertFalse(partial.data['image']['is_primary'])
+
+    def test_primary_change_clears_old_primary_and_leaves_exactly_one(self):
+        response = self.admin_client.patch(
+            self.url(image_id=self.secondary.pk), {'is_primary': True}, format='json',
+        )
+        self.primary.refresh_from_db()
+        self.secondary.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(self.secondary.is_primary)
+        self.assertFalse(self.primary.is_primary)
+        self.assertEqual(
+            ProductImage.objects.filter(product=self.product, is_primary=True).count(),
+            1,
+        )
+
+    def test_unsetting_primary_promotes_lowest_order_remaining_image(self):
+        response = self.admin_client.patch(
+            self.url(image_id=self.primary.pk), {'is_primary': False}, format='json',
+        )
+        self.primary.refresh_from_db()
+        self.secondary.refresh_from_db()
+        self.third.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(self.primary.is_primary)
+        self.assertTrue(self.secondary.is_primary)
+        self.assertFalse(self.third.is_primary)
+        self.assertEqual(
+            ProductImage.objects.filter(product=self.product, is_primary=True).count(),
+            1,
+        )
+
+    def test_only_primary_image_may_be_unset_when_no_alternative_exists(self):
+        self.secondary.delete()
+        self.third.delete()
+
+        response = self.admin_client.patch(
+            self.url(image_id=self.primary.pk), {'is_primary': False}, format='json',
+        )
+        self.primary.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(self.primary.is_primary)
+        self.assertEqual(ProductImage.objects.filter(product=self.product, is_primary=True).count(), 0)
+
+    def test_unknown_and_protected_fields_are_rejected(self):
+        for field, value in (
+            ('image', 'replacement.jpg'), ('product', self.other_product.pk),
+            ('id', 999), ('created_at', '2020-01-01T00:00:00Z'),
+            ('unexpected', 'value'),
+        ):
+            response = self.admin_client.patch(
+                self.url(), {field: value}, format='json',
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn(field, response.data['errors'])
+
+    def test_unrelated_or_missing_objects_return_404(self):
+        self.assertEqual(self.admin_client.patch(self.url(image_id=999999), {'alt_text': 'x'}).status_code, 404)
+        self.assertEqual(
+            self.admin_client.patch(
+                self.url(product_id=self.other_product.pk, image_id=self.secondary.pk),
+                {'alt_text': 'x'}, format='json',
+            ).status_code,
+            404,
+        )
+        self.product.delete()
+        self.assertEqual(
+            self.admin_client.patch(self.url(), {'alt_text': 'x'}, format='json').status_code,
+            404,
+        )
+        self.assertEqual(
+            self.admin_client.patch(self.url(product_id=999999), {'alt_text': 'x'}, format='json').status_code,
+            404,
+        )
+
+    def test_permissions_require_admin(self):
+        self.assertEqual(APIClient().patch(self.url(), {'alt_text': 'x'}, format='json').status_code, 401)
+        self.assertEqual(self.customer_client.patch(self.url(), {'alt_text': 'x'}, format='json').status_code, 403)
+
+    def test_primary_change_rolls_back_when_save_fails(self):
+        with patch.object(
+            ProductImageMetadataUpdateSerializer,
+            'update',
+            side_effect=IntegrityError('simulated update failure'),
+        ):
+            response = self.admin_client.patch(
+                self.url(image_id=self.secondary.pk), {'is_primary': True}, format='json',
+            )
+
+        self.primary.refresh_from_db()
+        self.secondary.refresh_from_db()
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(self.primary.is_primary)
+        self.assertFalse(self.secondary.is_primary)
+        self.assertEqual(
+            ProductImage.objects.filter(product=self.product, is_primary=True).count(),
+            1,
+        )
+
+
+class AdminProductImageUploadAPITests(TestCase):
+    url_template = '/api/admin/products/{product_id}/images/'
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.admin = User.objects.create_user(
+            username='product-image-upload-admin', email='product-image-upload-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-image-upload-customer', email='product-image-upload-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        category = Category.objects.create(name='Upload Category')
+        self.product = Product.objects.create(
+            name='Upload Product', price=Decimal('40.00'), category=category,
+        )
+
+    def url(self, product_id=None):
+        return self.url_template.format(product_id=product_id or self.product.pk)
+
+    @staticmethod
+    def make_upload(name, image_format='JPEG', size=(120, 120), corrupt=False):
+        if corrupt:
+            return SimpleUploadedFile(name, b'not-an-image', content_type='image/jpeg')
+        data = BytesIO()
+        Image.new('RGB', size, color='gray').save(data, format=image_format)
+        content_type = {
+            'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp',
+            'GIF': 'image/gif',
+        }[image_format]
+        return SimpleUploadedFile(name, data.getvalue(), content_type=content_type)
+
+    def post_files(self, files, metadata=None, product_id=None, client=None):
+        data = {'images': files}
+        if metadata is not None:
+            data['metadata'] = json.dumps(metadata)
+        return (client or self.admin_client).post(
+            self.url(product_id), data, format='multipart',
+        )
+
+    def stored_file_count(self):
+        return sum(len(files) for _, _, files in os.walk(self.media_directory.name))
+
+    def test_admin_uploads_multiple_images_with_aligned_metadata_and_response_urls(self):
+        response = self.post_files(
+            [self.make_upload('front.jpg'), self.make_upload('side.png', 'PNG')],
+            [
+                {'alt_text': 'Front view', 'sort_order': 2, 'is_primary': False},
+                {'alt_text': 'Side view', 'sort_order': 1, 'is_primary': True},
+            ],
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(response.data['success'])
+        images = response.data['images']
+        self.assertEqual([image['sort_order'] for image in images], [1, 2])
+        self.assertEqual([image['alt_text'] for image in images], ['Side view', 'Front view'])
+        self.assertTrue(images[0]['is_primary'])
+        self.assertTrue(all(image['image'].startswith('http://testserver/media/') for image in images))
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 2)
+
+    def test_single_image_upload_and_empty_image_request(self):
+        empty_response = self.post_files([])
+        self.assertEqual(empty_response.status_code, 400)
+        self.assertIn('images', empty_response.data['errors'])
+
+        response = self.post_files([self.make_upload('single.webp', 'WEBP')])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(len(response.data['images']), 1)
+        self.assertFalse(response.data['images'][0]['is_primary'])
+
+    def test_permissions_and_missing_or_soft_deleted_product(self):
+        self.assertEqual(
+            self.post_files([self.make_upload('auth.jpg')], client=APIClient()).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.post_files([self.make_upload('customer.jpg')], client=self.customer_client).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.post_files([self.make_upload('missing.jpg')], product_id=999999).status_code,
+            404,
+        )
+        self.product.delete()
+        self.assertEqual(self.post_files([self.make_upload('deleted.jpg')]).status_code, 404)
+
+    def test_validation_rejects_unsupported_corrupt_oversized_and_invalid_dimensions(self):
+        oversized = SimpleUploadedFile(
+            'oversized.jpg', b'x' * (MAX_PRODUCT_IMAGE_SIZE + 1), content_type='image/jpeg',
+        )
+        invalid_files = (
+            self.make_upload('unsupported.gif', 'GIF'),
+            self.make_upload('corrupt.jpg', corrupt=True),
+            oversized,
+            self.make_upload('small.jpg', size=(99, 120)),
+            self.make_upload('large.png', 'PNG', size=(4001, 100)),
+        )
+        for invalid in invalid_files:
+            with self.subTest(filename=invalid.name):
+                before_count = self.stored_file_count()
+                response = self.post_files([
+                    self.make_upload('valid-first.jpg'), invalid,
+                ])
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('images', response.data['errors'])
+                self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+                self.assertEqual(self.stored_file_count(), before_count)
+
+    def test_animated_image_and_invalid_metadata_are_rejected_without_saving(self):
+        animated_data = BytesIO()
+        Image.new('RGB', (120, 120), color='black').save(
+            animated_data,
+            format='PNG',
+            save_all=True,
+            append_images=[Image.new('RGB', (120, 120), color='white')],
+            duration=100,
+            loop=0,
+        )
+        animated = SimpleUploadedFile(
+            'animated.png', animated_data.getvalue(), content_type='image/png',
+        )
+        response = self.post_files([self.make_upload('valid.jpg'), animated])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+        self.assertEqual(self.stored_file_count(), 0)
+
+        for metadata in (
+            [{'alt_text': 'valid'}, {'sort_order': -1}],
+            [{'unknown': 'not ignored'}],
+            [{}, {}],
+        ):
+            with self.subTest(metadata=metadata):
+                response = self.post_files([self.make_upload('metadata.jpg')], metadata)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('metadata', response.data['errors'])
+                self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+
+    def test_limit_primary_integrity_and_existing_images_on_failure(self):
+        existing = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_upload('existing.jpg'),
+            is_primary=True,
+        )
+        old_name = existing.image.name
+        for index in range(6):
+            ProductImage.objects.create(
+                product=self.product,
+                image=self.make_upload(f'existing-{index}.jpg'),
+                sort_order=index + 1,
+            )
+        over_limit = self.post_files(
+            [self.make_upload('new-a.jpg'), self.make_upload('new-b.jpg')],
+        )
+        duplicate_primary = self.post_files(
+            [self.make_upload('primary.jpg')], [{'is_primary': True}],
+        )
+
+        self.assertEqual(over_limit.status_code, 400)
+        self.assertEqual(duplicate_primary.status_code, 400)
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 7)
+        self.assertTrue(existing.image.storage.exists(old_name))
+        self.assertEqual(self.stored_file_count(), 7)
+
+    def test_persistence_failure_rolls_back_records_and_cleans_new_file(self):
+        upload = self.make_upload('db-failure.jpg')
+        with patch.object(ProductImage, 'save_base', side_effect=IntegrityError('simulated failure')):
+            response = self.post_files([upload])
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+        self.assertEqual(self.stored_file_count(), 0)
+
+    def test_existing_images_and_list_endpoint_remain_available_after_failed_batch(self):
+        existing = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_upload('retained.jpg'),
+            is_primary=True,
+        )
+        old_name = existing.image.name
+        response = self.post_files([
+            self.make_upload('valid-new.jpg'),
+            self.make_upload('invalid.gif', 'GIF'),
+        ])
+        image_list = self.admin_client.get(self.url())
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(image_list.status_code, 200)
+        self.assertEqual([row['id'] for row in image_list.data['images']], [existing.id])
+        self.assertTrue(existing.image.storage.exists(old_name))
+
+
+class AdminProductImageUploadConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.admin = User.objects.create_user(
+            username='product-image-concurrent-admin',
+            email='product-image-concurrent-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        category = Category.objects.create(name='Concurrent Upload Category')
+        self.product = Product.objects.create(
+            name='Concurrent Upload Product', price=Decimal('25.00'), category=category,
+        )
+
+    @staticmethod
+    def make_upload(name):
+        data = BytesIO()
+        Image.new('RGB', (120, 120), color='blue').save(data, format='JPEG')
+        return SimpleUploadedFile(name, data.getvalue(), content_type='image/jpeg')
+
+    def upload_five_images(self, barrier, suffix):
+        close_old_connections()
+        try:
+            client = APIClient()
+            client.force_authenticate(self.admin)
+            files = [self.make_upload(f'{suffix}-{index}.jpg') for index in range(5)]
+            metadata = json.dumps([
+                {'sort_order': index, 'is_primary': index == 0}
+                for index in range(5)
+            ])
+            barrier.wait(timeout=15)
+            return client.post(
+                f'/api/admin/products/{self.product.pk}/images/',
+                {'images': files, 'metadata': metadata},
+                format='multipart',
+            )
+        finally:
+            connections.close_all()
+
+    def test_concurrent_batches_cannot_exceed_image_limit_or_duplicate_primary(self):
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(self.upload_five_images, barrier, f'batch-{index}')
+                for index in range(2)
+            ]
+            responses = [future.result(timeout=60) for future in futures]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [201, 400])
+        self.assertLessEqual(ProductImage.objects.filter(product=self.product).count(), MAX_PRODUCT_IMAGES)
+        self.assertEqual(ProductImage.objects.filter(product=self.product, is_primary=True).count(), 1)
+
+
+class AdminProductImageListAPITests(TestCase):
+    list_url = '/api/admin/products/'
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.admin = User.objects.create_user(
+            username='product-image-list-admin', email='product-image-list-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-image-list-customer', email='product-image-list-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        category = Category.objects.create(name='Image List Category')
+        self.product = Product.objects.create(
+            name='Image List Product', price=Decimal('20.00'), category=category,
+        )
+
+    def image_url(self, product_id=None):
+        product_id = product_id or self.product.pk
+        return f'{self.list_url}{product_id}/images/'
+
+    def create_image(self, product, name, sort_order):
+        return ProductImage.objects.create(
+            product=product,
+            image=ProductImageSerializerTests.make_image(name),
+            alt_text=f'Alt {sort_order}',
+            sort_order=sort_order,
+            is_primary=(sort_order == 1),
+        )
+
+    def test_admin_lists_images_in_order_with_safe_url_and_metadata(self):
+        second = self.create_image(self.product, 'second.jpg', 5)
+        first = self.create_image(self.product, 'first.jpg', 1)
+
+        response = self.admin_client.get(self.image_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(
+            [image['id'] for image in response.data['images']],
+            [first.id, second.id],
+        )
+        first_data = response.data['images'][0]
+        self.assertTrue(first_data['image'].startswith('http://testserver/'))
+        self.assertEqual(first_data['alt_text'], 'Alt 1')
+        self.assertEqual(first_data['sort_order'], 1)
+        self.assertTrue(first_data['is_primary'])
+        self.assertIn('created_at', first_data)
+        self.assertIn('updated_at', first_data)
+        self.assertNotIn(self.media_directory.name, first_data['image'])
+
+    def test_empty_image_collection_returns_empty_list(self):
+        response = self.admin_client.get(self.image_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['images'], [])
+
+    def test_images_from_other_products_are_not_exposed(self):
+        other_product = Product.objects.create(
+            name='Other Image Product', price=Decimal('30.00'),
+            category=self.product.category,
+        )
+        expected = self.create_image(self.product, 'expected.jpg', 1)
+        self.create_image(other_product, 'other.jpg', 1)
+
+        response = self.admin_client.get(self.image_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['id'] for item in response.data['images']], [expected.id])
+
+    def test_missing_or_soft_deleted_product_returns_404(self):
+        self.assertEqual(self.admin_client.get(self.image_url(999999)).status_code, 404)
+        self.product.delete()
+        self.assertEqual(self.admin_client.get(self.image_url()).status_code, 404)
+
+    def test_permissions_require_admin(self):
+        self.assertEqual(APIClient().get(self.image_url()).status_code, 401)
+        self.assertEqual(self.customer_client.get(self.image_url()).status_code, 403)
+
+
+class AdminProductSoftDeleteAPITests(TestCase):
+    list_url = '/api/admin/products/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='product-delete-admin', email='product-delete-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-delete-customer', email='product-delete-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        self.category = Category.objects.create(name='Soft Delete Category')
+        self.product = Product.objects.create(
+            name='Soft Delete Product', price=Decimal('100.00'),
+            category=self.category, is_published=True,
+        )
+
+    def detail_url(self, product_id=None):
+        return f'{self.list_url}{product_id or self.product.pk}/'
+
+    def test_permissions_require_admin(self):
+        self.assertEqual(APIClient().delete(self.detail_url()).status_code, 401)
+        self.assertEqual(self.customer_client.delete(self.detail_url()).status_code, 403)
+
+    def test_delete_soft_deletes_and_preserves_record_slug_and_images(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        product_image = ProductImage.objects.create(
+            product=self.product,
+            image=ProductImageSerializerTests.make_image('preserved-image.jpg'),
+            is_primary=True,
+        )
+        image_path = product_image.image.name
+        image_storage = product_image.image.storage
+        original_slug = self.product.slug
+
+        response = self.admin_client.delete(self.detail_url())
+        self.product.refresh_from_db()
+        product_image.refresh_from_db()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['message'], 'Product deleted successfully.')
+        self.assertTrue(self.product.is_deleted)
+        self.assertFalse(self.product.is_published)
+        self.assertEqual(self.product.slug, original_slug)
+        self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
+        self.assertTrue(ProductImage.objects.filter(pk=product_image.pk, product=self.product).exists())
+        self.assertTrue(image_storage.exists(image_path))
+        self.assertEqual(response.data['product']['slug'], original_slug)
+        self.assertTrue(response.data['product']['is_deleted'])
+
+    def test_nonexistent_and_already_deleted_products_return_404(self):
+        self.assertEqual(self.admin_client.delete(self.detail_url(999999)).status_code, 404)
+        self.assertEqual(self.admin_client.delete(self.detail_url()).status_code, 200)
+        self.product.refresh_from_db()
+        deleted_at = self.product.updated_at
+        repeated_response = self.admin_client.delete(self.detail_url())
+        self.product.refresh_from_db()
+
+        self.assertEqual(repeated_response.status_code, 404)
+        self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
+        self.assertEqual(self.product.updated_at, deleted_at)
+
+    def test_soft_deleted_product_is_hidden_from_list_and_detail_and_patch(self):
+        response = self.admin_client.delete(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.admin_client.get(self.list_url).data['count'], 0)
+        self.assertEqual(self.admin_client.get(self.detail_url()).status_code, 404)
+        self.assertEqual(
+            self.admin_client.patch(
+                self.detail_url(), {'description': 'Changed'}, format='json',
+            ).status_code,
+            404,
+        )
+
+    def test_deleted_product_does_not_block_category_soft_deletion(self):
+        self.assertEqual(self.admin_client.delete(self.detail_url()).status_code, 200)
+
+        self.category.delete()
+        self.category.refresh_from_db()
+
+        self.assertTrue(self.category.is_deleted)
+        self.assertFalse(self.category.is_active)
+        self.assertTrue(Product.objects.filter(pk=self.product.pk, is_deleted=True).exists())
+
+
+class AdminProductCreateAPITests(TestCase):
+    url = '/api/admin/products/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='product-create-admin', email='product-create-admin@example.com',
+            password='AdminPassword123!', role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='product-create-customer', email='product-create-customer@example.com',
+            password='CustomerPassword123!', role='customer',
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        self.category = Category.objects.create(name='Product Create Category')
+
+    def data(self, **overrides):
+        data = {
+            'name': 'Solid Oak Table',
+            'price': '499.99',
+            'category': self.category.pk,
+            'stock_quantity': 5,
+            'description': 'Solid oak dining table.',
+        }
+        data.update(overrides)
+        return data
+
+    def test_permissions_require_an_active_admin(self):
+        self.assertEqual(APIClient().post(self.url, self.data(), format='json').status_code, 401)
+        self.assertEqual(self.customer_client.post(self.url, self.data(), format='json').status_code, 403)
+
+    def test_admin_creates_product_and_response_matches_list_structure(self):
+        response = self.admin_client.post(self.url, self.data(), format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data['success'])
+        product = Product.objects.get(name='Solid Oak Table')
+        self.assertEqual(product.slug, 'solid-oak-table')
+        self.assertFalse(product.is_published)
+        self.assertEqual(response.data['product']['id'], product.id)
+        self.assertEqual(response.data['product']['category']['id'], self.category.id)
+        self.assertEqual(response.data['product']['images'], [])
+        self.assertEqual(response.data['product']['stock_quantity'], 5)
+
+    def test_publication_flag_and_model_stock_default_are_preserved(self):
+        published = self.admin_client.post(
+            self.url,
+            self.data(name='Published Table', is_published=True),
+            format='json',
+        )
+        default_stock_data = self.data(name='Default Stock Table')
+        del default_stock_data['stock_quantity']
+        default_stock = self.admin_client.post(self.url, default_stock_data, format='json')
+
+        self.assertEqual(published.status_code, 201)
+        self.assertTrue(published.data['product']['is_published'])
+        self.assertEqual(default_stock.status_code, 201)
+        self.assertEqual(default_stock.data['product']['stock_quantity'], 0)
+
+    def test_created_product_appears_in_admin_list_and_category_is_protected(self):
+        created = self.admin_client.post(self.url, self.data(), format='json')
+        listed = self.admin_client.get(self.url)
+
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.data['products'][0]['id'], created.data['product']['id'])
+        with self.assertRaises(ValidationError):
+            self.category.delete()
+
+    def test_required_and_invalid_product_fields_return_field_errors(self):
+        cases = (
+            ({'name'}, 'name'),
+            ({'price'}, 'price'),
+            ({'category'}, 'category'),
+        )
+        for (removed,), field in cases:
+            data = self.data()
+            del data[removed]
+            with self.subTest(missing=field):
+                response = self.admin_client.post(self.url, data, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data['errors'])
+
+        for name in ('', '   '):
+            response = self.admin_client.post(self.url, self.data(name=name), format='json')
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('name', response.data['errors'])
+
+        response = self.admin_client.post(
+            self.url, self.data(name='---??,,,..@!%&*'), format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('name', response.data['errors'])
+
+        for price in ('0.00', '-1.00', '1.001'):
+            response = self.admin_client.post(self.url, self.data(price=price), format='json')
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('price', response.data['errors'])
+
+        response = self.admin_client.post(self.url, self.data(stock_quantity=-1), format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('stock_quantity', response.data['errors'])
+
+    def test_invalid_categories_and_duplicate_names_are_rejected(self):
+        inactive = Category.objects.create(name='Inactive Product Category', is_active=False)
+        deleted = Category.objects.create(name='Deleted Product Category')
+        deleted.delete()
+        for category_id in (inactive.pk, deleted.pk, 999999):
+            response = self.admin_client.post(
+                self.url, self.data(category=category_id), format='json',
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('category', response.data['errors'])
+
+        self.admin_client.post(self.url, self.data(), format='json')
+        duplicate = self.admin_client.post(
+            self.url, self.data(name='  sOLID oAK tABLE  '), format='json',
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn('name', duplicate.data['errors'])
+
+    def test_protected_fields_cannot_be_controlled_by_client(self):
+        for field, value in (('slug', 'client-slug'), ('is_deleted', True)):
+            response = self.admin_client.post(
+                self.url, self.data(**{field: value}), format='json',
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn(field, response.data['errors'])
+        self.assertFalse(Product.objects.exists())
+
+
+class AdminCategoryAPITests(TestCase):
+    list_url = '/api/admin/categories/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='category-api-admin',
+            email='category-api-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+            is_active=True,
+        )
+        self.customer = User.objects.create_user(
+            username='category-api-customer',
+            email='category-api-customer@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+            is_active=True,
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(user=self.customer)
+
+    def test_unauthenticated_requests_are_denied_for_collection_and_detail(self):
+        category = Category.objects.create(name='Living Room')
+        client = APIClient()
+        detail_url = f'{self.list_url}{category.id}/'
+
+        responses = [
+            client.get(self.list_url),
+            client.post(self.list_url, {'name': 'Bedroom'}, format='json'),
+            client.get(detail_url),
+            client.patch(detail_url, {'name': 'Bedroom'}, format='json'),
+            client.delete(detail_url),
+        ]
+
+        self.assertEqual([response.status_code for response in responses], [401] * 5)
+
+    def test_customer_cannot_access_admin_category_apis(self):
+        category = Category.objects.create(name='Living Room')
+
+        list_response = self.customer_client.get(self.list_url)
+        create_response = self.customer_client.post(
+            self.list_url,
+            {'name': 'Bedroom'},
+            format='json',
+        )
+        detail_response = self.customer_client.get(f'{self.list_url}{category.id}/')
+
+        self.assertEqual(list_response.status_code, 403)
+        self.assertEqual(create_response.status_code, 403)
+        self.assertEqual(detail_response.status_code, 403)
+
+    def test_blocked_admin_cannot_access_admin_category_apis(self):
+        self.admin.is_blocked = True
+        self.admin.save(update_fields=['is_blocked'])
+
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_active_admin_can_create_category(self):
+        response = self.admin_client.post(
+            self.list_url,
+            {'name': '  Living Room  ', 'description': 'Living room furniture.'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['category']['name'], 'Living Room')
+        self.assertEqual(response.data['category']['slug'], 'living-room')
+        self.assertFalse(response.data['category']['is_deleted'])
+
+    def test_list_includes_inactive_but_excludes_soft_deleted_categories(self):
+        active = Category.objects.create(name='Active Category')
+        inactive = Category.objects.create(name='Inactive Category', is_active=False)
+        deleted = Category.objects.create(name='Deleted Category')
+        deleted.delete()
+
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['count'], 2)
+        returned_ids = [item['id'] for item in response.data['categories']]
+        self.assertIn(active.id, returned_ids)
+        self.assertIn(inactive.id, returned_ids)
+        self.assertNotIn(deleted.id, returned_ids)
+
+    def test_search_matches_exact_case_insensitive_and_partial_names(self):
+        category = Category.objects.create(name='Living Room Furniture')
+
+        for term in ('Living Room Furniture', 'living room furniture', 'ving Room'):
+            with self.subTest(search=term):
+                response = self.admin_client.get(self.list_url, {'search': term})
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['count'], 1)
+                self.assertEqual(response.data['categories'][0]['id'], category.id)
+
+    def test_search_with_no_matches_returns_empty_result(self):
+        Category.objects.create(name='Dining Room')
+
+        response = self.admin_client.get(self.list_url, {'search': 'outdoor'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(response.data['categories'], [])
+
+    def test_empty_search_returns_all_non_deleted_including_inactive(self):
+        active = Category.objects.create(name='Active Living')
+        inactive = Category.objects.create(name='Inactive Living', is_active=False)
+        deleted = Category.objects.create(name='Deleted Living')
+        deleted.delete()
+
+        for term in ('', '   '):
+            with self.subTest(search=term):
+                response = self.admin_client.get(self.list_url, {'search': term})
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['count'], 2)
+                result_ids = {item['id'] for item in response.data['categories']}
+                self.assertEqual(result_ids, {active.id, inactive.id})
+                self.assertNotIn(deleted.id, result_ids)
+
+    def test_search_never_includes_soft_deleted_categories(self):
+        visible = Category.objects.create(name='Living Room')
+        deleted = Category.objects.create(name='Living Room Archive')
+        deleted.delete()
+
+        response = self.admin_client.get(self.list_url, {'search': 'living'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['categories'][0]['id'], visible.id)
+
+    def test_search_preserves_pagination_and_newest_first_ordering(self):
+        categories = [
+            Category.objects.create(name=f'Living Room {index}')
+            for index in range(3)
+        ]
+        Category.objects.create(name='Bedroom')
+        expected_ids = sorted((item.id for item in categories), reverse=True)
+
+        first_page = self.admin_client.get(
+            self.list_url,
+            {'search': 'living', 'page': 1, 'page_size': 2},
+        )
+        second_page = self.admin_client.get(
+            self.list_url,
+            {'search': 'living', 'page': 2, 'page_size': 2},
+        )
+
+        self.assertEqual(first_page.status_code, 200)
+        self.assertEqual(first_page.data['count'], 3)
+        self.assertEqual(first_page.data['page'], 1)
+        self.assertEqual(first_page.data['page_size'], 2)
+        self.assertEqual(
+            [item['id'] for item in first_page.data['categories']],
+            expected_ids[:2],
+        )
+        self.assertEqual(second_page.data['count'], 3)
+        self.assertEqual(second_page.data['page'], 2)
+        self.assertEqual(
+            [item['id'] for item in second_page.data['categories']],
+            expected_ids[2:],
+        )
+
+    def test_list_paginates_and_orders_by_created_at_then_id(self):
+        categories = [
+            Category.objects.create(name=f'Category {index}')
+            for index in range(12)
+        ]
+        tie_timestamp = timezone.now()
+        Category.objects.filter(id__in=[item.id for item in categories]).update(
+            created_at=tie_timestamp,
+        )
+        expected_ids = sorted((item.id for item in categories), reverse=True)
+
+        first_page = self.admin_client.get(self.list_url, {'page_size': 5})
+        second_page = self.admin_client.get(
+            self.list_url,
+            {'page': 2, 'page_size': 5},
+        )
+        last_page = self.admin_client.get(
+            self.list_url,
+            {'page': 3, 'page_size': 5},
+        )
+
+        self.assertEqual(first_page.status_code, 200)
+        self.assertEqual(first_page.data['count'], 12)
+        self.assertEqual(first_page.data['page'], 1)
+        self.assertEqual(first_page.data['page_size'], 5)
+        self.assertEqual(first_page.data['total_pages'], 3)
+        self.assertIsNone(first_page.data['previous'])
+        self.assertIsNotNone(first_page.data['next'])
+        self.assertEqual(
+            [item['id'] for item in first_page.data['categories']],
+            expected_ids[:5],
+        )
+        self.assertEqual(
+            [item['id'] for item in second_page.data['categories']],
+            expected_ids[5:10],
+        )
+        self.assertEqual(len(last_page.data['categories']), 2)
+        self.assertIsNotNone(last_page.data['previous'])
+        self.assertIsNone(last_page.data['next'])
+
+    def test_page_size_is_capped_at_one_hundred(self):
+        for index in range(101):
+            Category.objects.create(name=f'Page cap category {index}')
+
+        response = self.admin_client.get(self.list_url, {'page_size': 1000})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 101)
+        self.assertEqual(response.data['page_size'], 100)
+        self.assertEqual(len(response.data['categories']), 100)
+
+    def test_detail_retrieves_category_and_patch_allows_current_name(self):
+        category = Category.objects.create(name='Living Room')
+        detail_url = f'{self.list_url}{category.id}/'
+
+        detail_response = self.admin_client.get(detail_url)
+        update_response = self.admin_client.patch(
+            detail_url,
+            {'name': ' living room ', 'description': 'Updated description.'},
+            format='json',
+        )
+
+        self.assertEqual(detail_response.status_code, 200)
+        self.assertEqual(detail_response.data['category']['id'], category.id)
+        self.assertEqual(update_response.status_code, 200)
+        self.assertEqual(update_response.data['category']['name'], 'living room')
+        self.assertEqual(
+            update_response.data['category']['description'],
+            'Updated description.',
+        )
+
+    def test_patch_name_change_regenerates_category_slug(self):
+        category = Category.objects.create(name='Living Room')
+
+        response = self.admin_client.patch(
+            f'{self.list_url}{category.id}/',
+            {'name': 'Modern Living Room'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['category']['name'], 'Modern Living Room')
+        self.assertEqual(response.data['category']['slug'], 'modern-living-room')
+
+    def test_duplicate_category_names_are_rejected_case_insensitively(self):
+        Category.objects.create(name='Furniture')
+
+        response = self.admin_client.post(
+            self.list_url,
+            {'name': 'fUrNiTuRe', 'slug': 'different-slug'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.data['success'])
+        self.assertIn('name', response.data['errors'])
+
+    def test_blank_names_are_rejected(self):
+        for name in ('', '   '):
+            with self.subTest(name=name):
+                response = self.admin_client.post(
+                    self.list_url,
+                    {'name': name},
+                    format='json',
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(response.data['success'])
+                self.assertIn('name', response.data['errors'])
+
+    def test_slug_conflict_is_rejected_even_when_original_category_is_deleted(self):
+        original = Category.objects.create(name='Bedroom', slug='bedroom-furniture')
+        original.delete()
+
+        response = self.admin_client.post(
+            self.list_url,
+            {'name': 'Guest Bedroom', 'slug': 'bedroom-furniture'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.data['success'])
+        self.assertIn('slug', response.data['errors'])
+
+    def test_protected_fields_cannot_be_changed_by_api(self):
+        category = Category.objects.create(name='Living Room')
+
+        create_response = self.admin_client.post(
+            self.list_url,
+            {'name': 'Bedroom', 'is_deleted': True},
+            format='json',
+        )
+        update_response = self.admin_client.patch(
+            f'{self.list_url}{category.id}/',
+            {'is_deleted': True},
+            format='json',
+        )
+
+        self.assertEqual(create_response.status_code, 400)
+        self.assertIn('is_deleted', create_response.data['errors'])
+        self.assertEqual(update_response.status_code, 400)
+        self.assertIn('is_deleted', update_response.data['errors'])
+        category.refresh_from_db()
+        self.assertFalse(category.is_deleted)
+
+    def test_delete_soft_deletes_and_deleted_category_is_not_retrievable(self):
+        category = Category.objects.create(name='Dining Room')
+        detail_url = f'{self.list_url}{category.id}/'
+
+        response = self.admin_client.delete(detail_url)
+        category.refresh_from_db()
+        repeated_delete = self.admin_client.delete(detail_url)
+        detail_response = self.admin_client.get(detail_url)
+        list_response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertTrue(category.is_deleted)
+        self.assertFalse(category.is_active)
+        self.assertTrue(Category.objects.filter(pk=category.pk).exists())
+        self.assertEqual(repeated_delete.status_code, 404)
+        self.assertEqual(detail_response.status_code, 404)
+        self.assertEqual(detail_response.data['message'], 'Category not found.')
+        self.assertEqual(list_response.data['count'], 0)
+
+    def test_delete_returns_validation_error_when_products_depend_on_category(self):
+        category = Category.objects.create(name='Dependent Category')
+        Product.objects.create(
+            name='Dependent Product',
+            price=Decimal('150.00'),
+            category=category,
+            is_published=False,
+        )
+
+        response = self.admin_client.delete(f'{self.list_url}{category.id}/')
+        category.refresh_from_db()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.data['success'])
+        self.assertEqual(
+            response.data['message'],
+            'A category cannot be deleted while non-deleted products depend on it.',
+        )
+        self.assertIn('category', response.data['errors'])
+        self.assertFalse(category.is_deleted)
+        self.assertTrue(category.is_active)

@@ -1,0 +1,16 @@
+MAX_PRODUCT_IMAGES = 8
+MAX_PRODUCT_IMAGE_SIZE = 5 * 1024 * 1024
+MIN_PRODUCT_IMAGE_DIMENSION = 100
+MAX_PRODUCT_IMAGE_DIMENSION = 4000
+
+PRODUCT_IMAGE_FORMAT_EXTENSIONS = {
+    'JPEG': '.jpg',
+    'PNG': '.png',
+    'WEBP': '.webp',
+}
+
+PRODUCT_IMAGE_ALLOWED_EXTENSIONS = {
+    'JPEG': {'.jpg', '.jpeg'},
+    'PNG': {'.png'},
+    'WEBP': {'.webp'},
+}

@@ -22,8 +22,8 @@ import "./AdminLayout.css";
 const navigationItems = [
     { label: "Dashboard", path: "/admin/dashboard", icon: LayoutDashboard, available: true },
     { label: "Customers", path: "/admin/customers", icon: UsersRound, available: true },
-    { label: "Products", icon: ShoppingBag },
-    { label: "Categories", icon: Boxes },
+    { label: "Products", path: "/admin/products", icon: ShoppingBag, available: true },
+    { label: "Categories", path: "/admin/categories", icon: Boxes, available: true },
     { label: "Orders", icon: ClipboardList },
     { label: "Coupons", path: "/admin/coupons", icon: TicketPercent },
     { label: "Returns & Refunds", path: "/admin/returns-refunds", icon: RotateCcw },
@@ -42,7 +42,13 @@ export default function AdminLayout() {
     const location = useLocation();
     const navigate = useNavigate();
     const adminName = user?.full_name || user?.email || "Administrator";
-    const pageTitle = location.pathname.startsWith("/admin/customers") ? "Customers" : "Dashboard";
+    const pageTitle = location.pathname.startsWith("/admin/customers")
+        ? "Customers"
+        : location.pathname.startsWith("/admin/categories")
+            ? "Categories"
+            : location.pathname.startsWith("/admin/products")
+                ? "Products"
+                : "Dashboard";
 
     const handleLogout = () => {
         logout();

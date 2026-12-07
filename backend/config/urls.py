@@ -29,8 +29,10 @@ from accounts.views import (
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/accounts/', include('accounts.urls')),
+    path('api/products/', include('catalog.customer_urls')),
     path('api/admin/auth/login/', AdminLoginAPIView.as_view(), name='admin-login'),
     path('api/admin/', include('accounts.admin_urls')),
+    path('api/admin/', include('catalog.urls')),
     path(
         'api/token/',
         RoleSpecificTokenObtainPairView.as_view(),

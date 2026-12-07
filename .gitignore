@@ -30,3 +30,5 @@ build/
 # Operating System
 .DS_Store
 Thumbs.db
+
+sqlite-data-before-postgresql.json

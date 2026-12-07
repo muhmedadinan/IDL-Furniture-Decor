@@ -11,6 +11,10 @@ import AdminLayout from "./components/layout/AdminLayout";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminCustomers from "./pages/admin/AdminCustomers";
 import AdminCustomerDetails from "./pages/admin/AdminCustomerDetails";
+import AdminCategories from "./pages/admin/AdminCategories";
+import AdminProducts from "./pages/admin/AdminProducts";
+import AdminProductCreate from "./pages/admin/AdminProductCreate";
+import AdminProductEdit from "./pages/admin/AdminProductEdit";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import VerifyResetOTP from "./pages/auth/VerifyResetOTP";
 import ResetPassword from "./pages/auth/ResetPassword";
@@ -47,6 +51,10 @@ const App = () => {
                     <Route path="dashboard" element={<AdminDashboard />} />
                     <Route path="customers" element={<AdminCustomers />} />
                     <Route path="customers/:customerId" element={<AdminCustomerDetails />} />
+                    <Route path="categories" element={<AdminCategories />} />
+                    <Route path="products/new" element={<AdminProductCreate />} />
+                    <Route path="products/:productId/edit" element={<AdminProductEdit />} />
+                    <Route path="products" element={<AdminProducts />} />
                 </Route>
             </Route>
 
