@@ -19,8 +19,20 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from .constants import MAX_PRODUCT_IMAGES, MAX_PRODUCT_IMAGE_SIZE
-from .models import Category, Product, ProductImage
+from .constants import (
+    MAX_CART_ITEM_QUANTITY,
+    MAX_PRODUCT_IMAGES,
+    MAX_PRODUCT_IMAGE_SIZE,
+)
+from .models import (
+    Cart,
+    CartItem,
+    Category,
+    Product,
+    ProductImage,
+    Wishlist,
+    WishlistItem,
+)
 from .serializers import (
     ProductImageMetadataUpdateSerializer,
     ProductImageSerializer,
@@ -407,6 +419,709 @@ class ProductModelTests(TestCase):
         product.is_deleted = False
         with self.assertRaises(ValidationError):
             product.save()
+
+
+class CartModelTests(TestCase):
+    def setUp(self):
+        self.customer = User.objects.create_user(
+            username='cart-customer-one',
+            email='cart-customer-one@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.other_customer = User.objects.create_user(
+            username='cart-customer-two',
+            email='cart-customer-two@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.category = Category.objects.create(name='Cart Products')
+        self.product = Product.objects.create(
+            name='Cart Product',
+            price=Decimal('100.00'),
+            category=self.category,
+        )
+
+    def test_cart_creation_has_customer_relationship_and_timestamps(self):
+        cart = Cart.objects.create(customer=self.customer)
+
+        self.assertEqual(cart.customer, self.customer)
+        self.assertEqual(self.customer.cart, cart)
+        self.assertIsNotNone(cart.created_at)
+        self.assertIsNotNone(cart.updated_at)
+
+    def test_customer_can_have_only_one_cart(self):
+        Cart.objects.create(customer=self.customer)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Cart.objects.create(customer=self.customer)
+
+    def test_cart_item_relationships_and_timestamps(self):
+        cart = Cart.objects.create(customer=self.customer)
+        item = CartItem.objects.create(cart=cart, product=self.product, quantity=2)
+
+        self.assertEqual(item.cart, cart)
+        self.assertEqual(cart.items.get(), item)
+        self.assertEqual(item.product, self.product)
+        self.assertEqual(self.product.cart_items.get(), item)
+        self.assertIsNotNone(item.created_at)
+        self.assertIsNotNone(item.updated_at)
+        cart_price_fields = {'price', 'subtotal', 'total'}
+        cart_fields = {field.name for field in Cart._meta.fields}
+        item_fields = {field.name for field in CartItem._meta.fields}
+        self.assertTrue(cart_price_fields.isdisjoint(cart_fields | item_fields))
+
+    def test_duplicate_product_is_rejected_within_one_cart(self):
+        cart = Cart.objects.create(customer=self.customer)
+        CartItem.objects.create(cart=cart, product=self.product, quantity=1)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                CartItem.objects.create(cart=cart, product=self.product, quantity=2)
+
+    def test_same_product_can_be_added_to_different_customer_carts(self):
+        first_cart = Cart.objects.create(customer=self.customer)
+        second_cart = Cart.objects.create(customer=self.other_customer)
+
+        first_item = CartItem.objects.create(cart=first_cart, product=self.product, quantity=1)
+        second_item = CartItem.objects.create(cart=second_cart, product=self.product, quantity=3)
+
+        self.assertNotEqual(first_item.pk, second_item.pk)
+        self.assertEqual(first_item.product, second_item.product)
+
+    def test_quantity_must_be_greater_than_zero(self):
+        cart = Cart.objects.create(customer=self.customer)
+
+        for quantity in (0, -1):
+            with self.subTest(quantity=quantity):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        CartItem.objects.create(
+                            cart=cart,
+                            product=self.product,
+                            quantity=quantity,
+                        )
+
+    def test_product_cannot_be_physically_deleted_while_in_a_cart(self):
+        cart = Cart.objects.create(customer=self.customer)
+        CartItem.objects.create(cart=cart, product=self.product, quantity=1)
+
+        with self.assertRaises(ProtectedError):
+            models.Model.delete(self.product)
+
+    def test_quantity_limit_is_shared_and_99_is_allowed(self):
+        self.assertEqual(MAX_CART_ITEM_QUANTITY, 99)
+        cart = Cart.objects.create(customer=self.customer)
+        item = CartItem.objects.create(
+            cart=cart,
+            product=self.product,
+            quantity=MAX_CART_ITEM_QUANTITY,
+        )
+
+        self.assertEqual(item.quantity, 99)
+
+
+class WishlistModelTests(TestCase):
+    def setUp(self):
+        self.customer = User.objects.create_user(
+            username='wishlist-customer-one',
+            email='wishlist-customer-one@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.other_customer = User.objects.create_user(
+            username='wishlist-customer-two',
+            email='wishlist-customer-two@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.category = Category.objects.create(name='Wishlist Products')
+        self.product = Product.objects.create(
+            name='Wishlist Product One',
+            price=Decimal('100.00'),
+            category=self.category,
+        )
+        self.other_product = Product.objects.create(
+            name='Wishlist Product Two',
+            price=Decimal('125.00'),
+            category=self.category,
+        )
+
+    def test_wishlist_creation_has_customer_relationship_and_timestamps(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+
+        self.assertEqual(wishlist.customer, self.customer)
+        self.assertEqual(self.customer.wishlist, wishlist)
+        self.assertIsNotNone(wishlist.created_at)
+        self.assertIsNotNone(wishlist.updated_at)
+
+    def test_customer_can_have_only_one_wishlist(self):
+        Wishlist.objects.create(customer=self.customer)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Wishlist.objects.create(customer=self.customer)
+
+    def test_wishlist_can_contain_multiple_items_and_populates_timestamp(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        first_item = WishlistItem.objects.create(
+            wishlist=wishlist,
+            product=self.product,
+        )
+        second_item = WishlistItem.objects.create(
+            wishlist=wishlist,
+            product=self.other_product,
+        )
+
+        self.assertEqual(list(wishlist.items.order_by('id')), [first_item, second_item])
+        self.assertEqual(first_item.product, self.product)
+        self.assertEqual(self.product.wishlist_items.get(), first_item)
+        self.assertIsNotNone(first_item.created_at)
+
+    def test_duplicate_product_is_rejected_within_one_wishlist(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+
+    def test_same_product_can_be_saved_to_different_customer_wishlists(self):
+        first_wishlist = Wishlist.objects.create(customer=self.customer)
+        second_wishlist = Wishlist.objects.create(customer=self.other_customer)
+
+        first_item = WishlistItem.objects.create(
+            wishlist=first_wishlist,
+            product=self.product,
+        )
+        second_item = WishlistItem.objects.create(
+            wishlist=second_wishlist,
+            product=self.product,
+        )
+
+        self.assertNotEqual(first_item.pk, second_item.pk)
+        self.assertEqual(first_item.product, second_item.product)
+
+    def test_physical_product_deletion_is_protected_while_wishlisted(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+
+        with self.assertRaises(ProtectedError):
+            models.Model.delete(self.product)
+
+    def test_deleting_wishlist_cascades_to_its_items(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+        WishlistItem.objects.create(wishlist=wishlist, product=self.other_product)
+
+        wishlist.delete()
+
+        self.assertFalse(WishlistItem.objects.filter(wishlist_id=wishlist.pk).exists())
+
+    def test_wishlist_models_do_not_store_price_or_stock(self):
+        for model in (Wishlist, WishlistItem):
+            with self.subTest(model=model.__name__):
+                field_names = {field.name for field in model._meta.fields}
+                self.assertTrue({'price', 'stock', 'stock_quantity'}.isdisjoint(field_names))
+
+
+class CartAPITests(TestCase):
+    cart_url = '/api/cart/'
+    items_url = '/api/cart/items/'
+
+    def setUp(self):
+        self.customer = User.objects.create_user(
+            username='cart-api-customer',
+            email='cart-api-customer@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.other_customer = User.objects.create_user(
+            username='cart-api-other',
+            email='cart-api-other@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.admin = User.objects.create_user(
+            username='cart-api-admin',
+            email='cart-api-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+        )
+        self.category = Category.objects.create(name='Cart API Category')
+        self.product = Product.objects.create(
+            name='Cart API Product',
+            price=Decimal('12.50'),
+            category=self.category,
+            stock_quantity=8,
+            is_published=True,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.customer)
+
+    def add_item(self, product_id=None, quantity=1, **extra):
+        payload = {'product_id': product_id or self.product.id, 'quantity': quantity, **extra}
+        return self.client.post(self.items_url, payload, format='json')
+
+    def test_anonymous_access_is_rejected(self):
+        self.client.force_authenticate(user=None)
+        response = self.client.get(self.cart_url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_admin_access_is_rejected(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(self.cart_url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_get_creates_and_returns_only_the_authenticated_customers_cart(self):
+        response = self.client.get(self.cart_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['cart']['items'], [])
+        self.assertEqual(Cart.objects.get(customer=self.customer).id, response.data['cart']['id'])
+        self.assertFalse(Cart.objects.filter(customer=self.other_customer).exists())
+
+    def test_add_product_returns_authoritative_price_subtotal_and_total(self):
+        response = self.add_item(quantity=2)
+
+        self.assertEqual(response.status_code, 200)
+        cart = response.data['cart']
+        item = cart['items'][0]
+        self.assertEqual(item['product']['id'], self.product.id)
+        self.assertEqual(item['unit_price'], '12.50')
+        self.assertEqual(item['quantity'], 2)
+        self.assertEqual(item['item_subtotal'], '25.00')
+        self.assertEqual(cart['total'], '25.00')
+
+    def test_cart_response_includes_customer_safe_product_image_data(self):
+        with tempfile.TemporaryDirectory() as media_directory:
+            with override_settings(
+                MEDIA_ROOT=media_directory,
+                STORAGES=LOCAL_TEST_STORAGES,
+            ):
+                image_data = BytesIO()
+                Image.new('RGB', (120, 120), color=(30, 30, 30)).save(
+                    image_data,
+                    format='JPEG',
+                )
+                ProductImage.objects.create(
+                    product=self.product,
+                    image=SimpleUploadedFile(
+                        'cart-image.jpg', image_data.getvalue(), content_type='image/jpeg',
+                    ),
+                    alt_text='Cart product image',
+                    is_primary=True,
+                )
+
+                response = self.add_item()
+
+        self.assertEqual(response.status_code, 200)
+        image = response.data['cart']['items'][0]['product']['images'][0]
+        self.assertEqual(image['alt_text'], 'Cart product image')
+        self.assertTrue(image['image'])
+
+    def test_adding_existing_product_increments_quantity_without_duplicate(self):
+        self.assertEqual(self.add_item(quantity=2).status_code, 200)
+        response = self.add_item(quantity=3)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(CartItem.objects.filter(cart__customer=self.customer).count(), 1)
+        self.assertEqual(response.data['cart']['items'][0]['quantity'], 5)
+
+    def test_add_validates_resulting_quantity_against_maximum_and_stock(self):
+        self.assertEqual(self.add_item(quantity=6).status_code, 200)
+        too_many = self.add_item(quantity=3)
+        self.assertEqual(too_many.status_code, 400)
+        self.assertIn('quantity', too_many.data['errors'])
+
+        self.product.stock_quantity = 100
+        self.product.save(update_fields=['stock_quantity'])
+        max_exceeded = self.add_item(quantity=94)
+        self.assertEqual(max_exceeded.status_code, 400)
+
+    def test_update_quantity_is_absolute_and_recalculates_totals(self):
+        self.add_item(quantity=2)
+        item = CartItem.objects.get(cart__customer=self.customer)
+        self.product.price = Decimal('15.25')
+        self.product.save(update_fields=['price'])
+
+        response = self.client.patch(
+            f'{self.items_url}{item.id}/', {'quantity': 3}, format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['item']['unit_price'], '15.25')
+        self.assertEqual(response.data['item']['item_subtotal'], '45.75')
+        self.assertEqual(response.data['cart']['total'], '45.75')
+
+    def test_update_rejects_quantity_over_stock(self):
+        self.add_item(quantity=1)
+        item = CartItem.objects.get(cart__customer=self.customer)
+        response = self.client.patch(
+            f'{self.items_url}{item.id}/', {'quantity': 9}, format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_remove_item_and_clear_cart(self):
+        self.add_item(quantity=2)
+        item = CartItem.objects.get(cart__customer=self.customer)
+        removed = self.client.delete(f'{self.items_url}{item.id}/')
+        self.assertEqual(removed.status_code, 200)
+        self.assertFalse(CartItem.objects.filter(pk=item.id).exists())
+
+        self.add_item(quantity=1)
+        cleared = self.client.delete(self.cart_url)
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.data['cart']['items'], [])
+
+    def test_customer_cannot_access_another_customers_item(self):
+        other_cart = Cart.objects.create(customer=self.other_customer)
+        other_item = CartItem.objects.create(
+            cart=other_cart, product=self.product, quantity=1,
+        )
+
+        response = self.client.patch(
+            f'{self.items_url}{other_item.id}/', {'quantity': 2}, format='json',
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_unavailable_products_are_rejected(self):
+        unavailable_cases = (
+            {'is_published': False},
+            {'is_deleted': True},
+        )
+        for index, fields in enumerate(unavailable_cases, start=1):
+            with self.subTest(fields=fields):
+                product = Product.objects.create(
+                    name=f'Unavailable Product {index}',
+                    price=Decimal('20.00'),
+                    category=self.category,
+                    stock_quantity=4,
+                    is_published=True,
+                )
+                Product.objects.filter(pk=product.pk).update(**fields)
+                response = self.add_item(product_id=product.pk)
+                self.assertEqual(response.status_code, 400)
+
+        inactive_category = Category.objects.create(name='Inactive Cart Category')
+        inactive_product = Product.objects.create(
+            name='Inactive Category Product', price=Decimal('10.00'),
+            category=inactive_category, stock_quantity=2, is_published=True,
+        )
+        inactive_category.is_active = False
+        inactive_category.save(update_fields=['is_active'])
+        response = self.add_item(product_id=inactive_product.pk)
+        self.assertEqual(response.status_code, 400)
+
+        deleted_category = Category.objects.create(name='Deleted Cart Category')
+        deleted_product = Product.objects.create(
+            name='Deleted Category Product', price=Decimal('10.00'),
+            category=deleted_category, stock_quantity=2, is_published=True,
+        )
+        Category._base_manager.filter(pk=deleted_category.pk).update(
+            is_deleted=True,
+            is_active=False,
+        )
+        response = self.add_item(product_id=deleted_product.pk)
+        self.assertEqual(response.status_code, 400)
+
+    def test_out_of_stock_and_invalid_quantities_are_rejected(self):
+        self.product.stock_quantity = 0
+        self.product.save(update_fields=['stock_quantity'])
+        self.assertEqual(self.add_item().status_code, 400)
+
+        self.product.stock_quantity = 8
+        self.product.save(update_fields=['stock_quantity'])
+        for quantity in (0, -1, 100, 'invalid'):
+            with self.subTest(quantity=quantity):
+                response = self.add_item(quantity=quantity)
+                self.assertEqual(response.status_code, 400)
+
+    def test_unexpected_client_fields_are_rejected(self):
+        response = self.add_item(price='0.01', total='0.01')
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(CartItem.objects.filter(cart__customer=self.customer).exists())
+
+    def test_product_price_changes_are_reflected_in_retrieved_cart(self):
+        self.add_item(quantity=2)
+        self.product.price = Decimal('21.00')
+        self.product.save(update_fields=['price'])
+
+        response = self.client.get(self.cart_url)
+        self.assertEqual(response.data['cart']['items'][0]['item_subtotal'], '42.00')
+        self.assertEqual(response.data['cart']['total'], '42.00')
+
+
+class WishlistAPITests(TestCase):
+    wishlist_url = '/api/wishlist/'
+    items_url = '/api/wishlist/items/'
+
+    def setUp(self):
+        self.customer = User.objects.create_user(
+            username='wishlist-api-customer',
+            email='wishlist-api-customer@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.other_customer = User.objects.create_user(
+            username='wishlist-api-other',
+            email='wishlist-api-other@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.admin = User.objects.create_user(
+            username='wishlist-api-admin',
+            email='wishlist-api-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+        )
+        self.category = Category.objects.create(name='Wishlist API Category')
+        self.product = Product.objects.create(
+            name='Wishlist API Product',
+            price=Decimal('45.50'),
+            category=self.category,
+            stock_quantity=3,
+            is_published=True,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.customer)
+
+    def add_item(self, payload=None):
+        return self.client.post(
+            self.items_url,
+            payload if payload is not None else {'product_id': self.product.pk},
+            format='json',
+        )
+
+    def test_anonymous_users_cannot_access_wishlist_endpoints(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        item = WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+        self.client.force_authenticate(user=None)
+
+        self.assertEqual(self.client.get(self.wishlist_url).status_code, 401)
+        self.assertEqual(self.add_item().status_code, 401)
+        self.assertEqual(self.client.delete(f'{self.items_url}{item.pk}/').status_code, 401)
+
+    def test_admin_users_cannot_access_customer_wishlist_endpoints(self):
+        self.client.force_authenticate(self.admin)
+
+        self.assertEqual(self.client.get(self.wishlist_url).status_code, 403)
+        self.assertEqual(self.add_item().status_code, 403)
+
+    def test_blocked_and_inactive_customers_cannot_access_wishlist(self):
+        for field, value in (('is_blocked', True), ('is_active', False)):
+            with self.subTest(field=field):
+                user = User.objects.create_user(
+                    username=f'wishlist-{field}',
+                    email=f'wishlist-{field}@example.com',
+                    password='CustomerPassword123!',
+                    role='customer',
+                    **{field: value},
+                )
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get(self.wishlist_url).status_code, 403)
+
+    def test_get_creates_empty_wishlist_for_current_customer(self):
+        response = self.client.get(self.wishlist_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['wishlist']['items'], [])
+        self.assertEqual(Wishlist.objects.get(customer=self.customer).pk, response.data['wishlist']['id'])
+
+    def test_get_returns_only_the_authenticated_customers_items_newest_first(self):
+        customer_wishlist = Wishlist.objects.create(customer=self.customer)
+        other_wishlist = Wishlist.objects.create(customer=self.other_customer)
+        older = WishlistItem.objects.create(wishlist=customer_wishlist, product=self.product)
+        second_product = Product.objects.create(
+            name='Wishlist API Second Product',
+            price=Decimal('79.00'),
+            category=self.category,
+            is_published=True,
+        )
+        newer = WishlistItem.objects.create(wishlist=customer_wishlist, product=second_product)
+        WishlistItem.objects.create(wishlist=other_wishlist, product=self.product)
+
+        response = self.client.get(self.wishlist_url)
+
+        self.assertEqual(response.status_code, 200)
+        items = response.data['wishlist']['items']
+        self.assertEqual([item['id'] for item in items], [newer.pk, older.pk])
+        self.assertEqual(
+            [item['product_id'] for item in items],
+            [second_product.pk, self.product.pk],
+        )
+
+    def test_post_adds_eligible_product_with_authoritative_customer_safe_data(self):
+        response = self.add_item({'product_id': self.product.pk})
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(response.data['item']['product_id'], self.product.pk)
+        self.assertEqual(response.data['item']['availability'], 'in_stock')
+        self.assertEqual(response.data['item']['product']['price'], '45.50')
+        self.assertNotIn('stock_quantity', response.data['item']['product'])
+        self.assertNotIn('is_deleted', response.data['item']['product'])
+        self.assertNotIn('price', self.client.get(self.wishlist_url).data['wishlist'])
+        self.assertEqual(WishlistItem.objects.count(), 1)
+
+    def test_post_allows_out_of_stock_product(self):
+        self.product.stock_quantity = 0
+        self.product.save(update_fields=['stock_quantity'])
+
+        response = self.add_item()
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['item']['availability'], 'out_of_stock')
+        self.assertEqual(response.data['item']['product']['id'], self.product.pk)
+
+    def test_post_rejects_unpublished_and_soft_deleted_products(self):
+        unpublished = Product.objects.create(
+            name='Wishlist Unpublished Product',
+            price=Decimal('20.00'),
+            category=self.category,
+            is_published=False,
+        )
+        deleted = Product.objects.create(
+            name='Wishlist Deleted Product',
+            price=Decimal('21.00'),
+            category=self.category,
+            is_published=True,
+        )
+        Product.objects.filter(pk=deleted.pk).update(is_deleted=True)
+
+        for product in (unpublished, deleted):
+            with self.subTest(product=product.name):
+                response = self.add_item({'product_id': product.pk})
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(WishlistItem.objects.exists())
+
+    def test_post_rejects_products_in_inactive_or_soft_deleted_categories(self):
+        inactive_category = Category.objects.create(name='Wishlist Inactive Category')
+        inactive_product = Product.objects.create(
+            name='Wishlist Inactive Category Product',
+            price=Decimal('15.00'),
+            category=inactive_category,
+            is_published=True,
+        )
+        inactive_category.is_active = False
+        inactive_category.save(update_fields=['is_active'])
+
+        deleted_category = Category.objects.create(name='Wishlist Deleted Category')
+        deleted_product = Product.objects.create(
+            name='Wishlist Deleted Category Product',
+            price=Decimal('16.00'),
+            category=deleted_category,
+            is_published=True,
+        )
+        Category._base_manager.filter(pk=deleted_category.pk).update(
+            is_deleted=True,
+            is_active=False,
+        )
+
+        for product in (inactive_product, deleted_product):
+            with self.subTest(product=product.name):
+                response = self.add_item({'product_id': product.pk})
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(WishlistItem.objects.exists())
+
+    def test_post_validates_missing_malformed_and_nonexistent_product_ids(self):
+        for payload in ({}, {'product_id': 'invalid'}, {'product_id': 999999}):
+            with self.subTest(payload=payload):
+                response = self.add_item(payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(response.data['success'])
+
+    def test_post_rejects_client_supplied_product_information(self):
+        response = self.add_item({'product_id': self.product.pk, 'price': '0.01'})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(WishlistItem.objects.exists())
+
+    def test_duplicate_post_is_idempotent(self):
+        first = self.add_item()
+        second = self.add_item()
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.data['success'])
+        self.assertIn('already', second.data['message'].lower())
+        self.assertEqual(WishlistItem.objects.count(), 1)
+
+    def test_delete_removes_an_owned_item(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        item = WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+
+        response = self.client.delete(f'{self.items_url}{item.pk}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertFalse(WishlistItem.objects.filter(pk=item.pk).exists())
+
+    def test_customer_cannot_delete_another_customers_item(self):
+        wishlist = Wishlist.objects.create(customer=self.other_customer)
+        item = WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+
+        response = self.client.delete(f'{self.items_url}{item.pk}/')
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(WishlistItem.objects.filter(pk=item.pk).exists())
+
+    def test_delete_returns_not_found_for_unknown_item(self):
+        response = self.client.delete(f'{self.items_url}999999/')
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(response.data['success'])
+
+    def test_get_marks_unavailable_products_without_exposing_product_details(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        unpublished = Product.objects.create(
+            name='Wishlist Hidden Unpublished',
+            price=Decimal('30.00'),
+            category=self.category,
+            is_published=False,
+        )
+        soft_deleted = Product.objects.create(
+            name='Wishlist Hidden Deleted',
+            price=Decimal('31.00'),
+            category=self.category,
+            is_published=True,
+        )
+        Product.objects.filter(pk=soft_deleted.pk).update(is_deleted=True)
+        inactive_category = Category.objects.create(name='Wishlist Hidden Inactive')
+        inactive = Product.objects.create(
+            name='Wishlist Hidden Inactive Product',
+            price=Decimal('32.00'),
+            category=inactive_category,
+            is_published=True,
+        )
+        inactive_category.is_active = False
+        inactive_category.save(update_fields=['is_active'])
+        deleted_category = Category.objects.create(name='Wishlist Hidden Deleted Category')
+        deleted_category_product = Product.objects.create(
+            name='Wishlist Hidden Deleted Category Product',
+            price=Decimal('33.00'),
+            category=deleted_category,
+            is_published=True,
+        )
+        Category._base_manager.filter(pk=deleted_category.pk).update(
+            is_deleted=True,
+            is_active=False,
+        )
+        items = [
+            WishlistItem.objects.create(wishlist=wishlist, product=product)
+            for product in (unpublished, soft_deleted, inactive, deleted_category_product)
+        ]
+
+        response = self.client.get(self.wishlist_url)
+
+        self.assertEqual(response.status_code, 200)
+        by_id = {item['id']: item for item in response.data['wishlist']['items']}
+        for item in items:
+            self.assertEqual(by_id[item.pk]['availability'], 'unavailable')
+            self.assertIsNone(by_id[item.pk]['product'])
+            self.assertEqual(by_id[item.pk]['product_id'], item.product_id)
 
 
 class ProductImageModelTests(TestCase):
@@ -1048,7 +1763,11 @@ class CustomerProductListingAPITests(TestCase):
         cheap = self.make_product('Too Cheap Chair', price=Decimal('99.00'))
         expensive = self.make_product('Too Expensive Chair', price=Decimal('1000.00'))
         other_category = Category.objects.create(name='Bedroom')
-        self.make_product('Other Category Chair', category=other_category, price=Decimal('500.00'))
+        other_category_product = self.make_product(
+            'Other Category Chair',
+            category=other_category,
+            price=Decimal('500.00'),
+        )
 
         response = self.client.get(self.url, {
             'category': self.category.pk,
@@ -1061,17 +1780,26 @@ class CustomerProductListingAPITests(TestCase):
         self.assertEqual(self.product_ids(response), [match.pk])
 
         minimum_only = self.client.get(self.url, {'min_price': '500.00'})
-        self.assertEqual(set(self.product_ids(minimum_only)), {match.pk, expensive.pk})
+        self.assertEqual(
+            set(self.product_ids(minimum_only)),
+            {match.pk, expensive.pk, other_category_product.pk},
+        )
         maximum_only = self.client.get(self.url, {'max_price': '100.00'})
         self.assertEqual(self.product_ids(maximum_only), [cheap.pk])
 
     def test_invalid_category_and_price_filters_return_field_errors(self):
         inactive_category = Category.objects.create(name='Unavailable Category', is_active=False)
+        deleted_category = Category.objects.create(name='Deleted Filter Category')
+        Category._base_manager.filter(pk=deleted_category.pk).update(
+            is_deleted=True,
+            is_active=False,
+        )
         cases = (
             ({'category': 'invalid'}, 'category'),
             ({'category': '0'}, 'category'),
             ({'category': '999999'}, 'category'),
             ({'category': str(inactive_category.pk)}, 'category'),
+            ({'category': str(deleted_category.pk)}, 'category'),
             ({'min_price': '-1.00'}, 'min_price'),
             ({'max_price': 'not-a-price'}, 'max_price'),
             ({'min_price': '10.001'}, 'min_price'),
@@ -1124,9 +1852,245 @@ class CustomerProductListingAPITests(TestCase):
         item = response.data['products'][0]
         self.assertEqual([image['id'] for image in item['images']], [primary.pk, later.pk])
         self.assertEqual(item['images'][0]['alt_text'], 'Front view')
-        self.assertTrue(item['images'][0]['image'].startswith('/media/'))
+        self.assertIn('/media/', item['images'][0]['image'])
         self.assertNotIn('is_deleted', item)
         self.assertNotIn('stock_quantity', item)
+
+
+class CustomerProductDetailAPITests(TestCase):
+    url_prefix = '/api/products/'
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_directory.cleanup)
+        storage_settings = override_settings(
+            STORAGES=LOCAL_TEST_STORAGES,
+            MEDIA_ROOT=self.media_directory.name,
+        )
+        storage_settings.enable()
+        self.addCleanup(storage_settings.disable)
+        self.client = APIClient()
+        self.category = Category.objects.create(name='Living Room Detail')
+
+    def make_product(self, name, **kwargs):
+        fields = {
+            'price': Decimal('250.00'),
+            'category': self.category,
+            'is_published': True,
+            'stock_quantity': 5,
+        }
+        fields.update(kwargs)
+        return Product.objects.create(name=name, **fields)
+
+    @staticmethod
+    def make_image_file(filename):
+        image_data = BytesIO()
+        Image.new('RGB', (120, 120), color='gray').save(image_data, format='JPEG')
+        return SimpleUploadedFile(filename, image_data.getvalue(), content_type='image/jpeg')
+
+    def detail_url(self, slug):
+        return f'{self.url_prefix}{slug}/'
+
+    def test_anonymous_and_customer_can_retrieve_customer_safe_product_details(self):
+        product = self.make_product('Walnut Lounge Chair')
+        response = self.client.get(self.detail_url(product.slug))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        details = response.data['product']
+        self.assertEqual(details['id'], product.id)
+        self.assertEqual(details['name'], product.name)
+        self.assertEqual(details['slug'], product.slug)
+        self.assertEqual(details['category'], {
+            'id': self.category.id,
+            'name': self.category.name,
+            'slug': self.category.slug,
+        })
+        self.assertEqual(details['availability'], 'in_stock')
+        self.assertNotIn('stock_quantity', details)
+        self.assertNotIn('is_deleted', details)
+        self.assertNotIn('is_published', details)
+        self.assertIn('related_products', response.data)
+
+        customer = User.objects.create_user(
+            username='product-detail-customer',
+            email='product-detail-customer@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        self.client.force_authenticate(user=customer)
+        customer_response = self.client.get(self.detail_url(product.slug))
+        self.assertEqual(customer_response.status_code, 200)
+
+    def test_details_include_out_of_stock_availability_and_ordered_image_gallery(self):
+        product = self.make_product('Out of Stock Chair', stock_quantity=0)
+        later = ProductImage.objects.create(
+            product=product,
+            image=self.make_image_file('detail-later.jpg'),
+            alt_text='Side view',
+            sort_order=4,
+        )
+        primary = ProductImage.objects.create(
+            product=product,
+            image=self.make_image_file('detail-primary.jpg'),
+            alt_text='Front view',
+            sort_order=0,
+            is_primary=True,
+        )
+
+        response = self.client.get(self.detail_url(product.slug))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['product']['availability'], 'out_of_stock')
+        images = response.data['product']['images']
+        self.assertEqual([image['id'] for image in images], [primary.id, later.id])
+        self.assertEqual(images[0]['alt_text'], 'Front view')
+        self.assertIn('/media/', images[0]['image'])
+        self.assertEqual(images[0]['is_primary'], True)
+
+    def test_related_products_are_limited_ordered_and_customer_visible(self):
+        current = self.make_product('Current Table')
+        candidates = [self.make_product(f'Related Chair {index}') for index in range(5)]
+        self.make_product('Unpublished Suggestion', is_published=False)
+        self.make_product('Out of Stock Suggestion', stock_quantity=0)
+        deleted = self.make_product('Deleted Suggestion')
+        Product.objects.filter(pk=deleted.pk).update(is_deleted=True)
+        other_category = Category.objects.create(name='Bedroom Detail')
+        self.make_product('Other Category Suggestion', category=other_category)
+
+        response = self.client.get(self.detail_url(current.slug))
+
+        self.assertEqual(response.status_code, 200)
+        related = response.data['related_products']
+        expected_ids = [product.id for product in reversed(candidates[-4:])]
+        self.assertEqual([product['id'] for product in related], expected_ids)
+        self.assertLessEqual(len(related), 4)
+        self.assertNotIn(current.id, [product['id'] for product in related])
+        for product in related:
+            self.assertNotIn('is_deleted', product)
+            self.assertNotIn('stock_quantity', product)
+            self.assertNotIn('is_published', product)
+
+    def test_unavailable_product_or_category_and_unknown_slug_return_404(self):
+        soft_deleted = self.make_product('Soft Deleted Detail')
+        Product.objects.filter(pk=soft_deleted.pk).update(is_deleted=True)
+        unpublished = self.make_product('Unpublished Detail', is_published=False)
+        inactive_category = Category.objects.create(name='Inactive Detail', is_active=False)
+        inactive = self.make_product('Inactive Category Detail', category=inactive_category)
+        deleted_category = Category.objects.create(name='Deleted Detail Category')
+        deleted_category_product = self.make_product('Deleted Category Detail', category=deleted_category)
+        Category._base_manager.filter(pk=deleted_category.pk).update(is_deleted=True, is_active=False)
+
+        for slug in (
+            soft_deleted.slug,
+            unpublished.slug,
+            inactive.slug,
+            deleted_category_product.slug,
+            'no-such-product',
+        ):
+            with self.subTest(slug=slug):
+                response = self.client.get(self.detail_url(slug))
+                self.assertEqual(response.status_code, 404)
+                self.assertFalse(response.data['success'])
+
+    def test_customer_listing_and_admin_product_detail_routes_remain_unchanged(self):
+        product = self.make_product('Existing API Chair')
+        listing = self.client.get('/api/products/')
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn(product.id, [item['id'] for item in listing.data['products']])
+
+        admin = User.objects.create_user(
+            username='product-detail-admin',
+            email='product-detail-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+        )
+        self.client.force_authenticate(user=admin)
+        admin_detail = self.client.get(f'/api/admin/products/{product.id}/')
+        self.assertEqual(admin_detail.status_code, 200)
+        self.assertEqual(admin_detail.data['product']['id'], product.id)
+
+
+class CustomerCategoryListingAPITests(TestCase):
+    url = '/api/products/categories/'
+
+    def setUp(self):
+        self.client = APIClient()
+
+    def make_visible_product(self, category, name):
+        return Product.objects.create(
+            name=name,
+            price=Decimal('120.00'),
+            category=category,
+            stock_quantity=1,
+            is_published=True,
+        )
+
+    def test_anonymous_request_returns_customer_visible_active_categories(self):
+        zulu = Category.objects.create(name='Zulu')
+        alpha = Category.objects.create(name='Alpha')
+        inactive = Category.objects.create(name='Inactive', is_active=False)
+        deleted = Category.objects.create(name='Deleted')
+        deleted.delete()
+        no_available_products = Category.objects.create(name='Coming Soon')
+
+        self.make_visible_product(zulu, 'Zulu Chair')
+        self.make_visible_product(alpha, 'Alpha Table')
+        self.make_visible_product(inactive, 'Inactive Chair')
+        self.make_visible_product(deleted, 'Deleted Chair')
+        Product.objects.create(
+            name='Unpublished Chair', price=Decimal('90.00'),
+            category=no_available_products, stock_quantity=4, is_published=False,
+        )
+        Product.objects.create(
+            name='Out of Stock Chair', price=Decimal('80.00'),
+            category=no_available_products, stock_quantity=0, is_published=True,
+        )
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertEqual(
+            response.data['categories'],
+            [
+                {'id': alpha.id, 'name': 'Alpha', 'slug': 'alpha'},
+                {'id': zulu.id, 'name': 'Zulu', 'slug': 'zulu'},
+            ],
+        )
+        for category_data in response.data['categories']:
+            self.assertEqual(set(category_data), {'id', 'name', 'slug'})
+
+    def test_authenticated_customer_can_access_public_categories(self):
+        customer = User.objects.create_user(
+            username='public-category-customer',
+            email='public-category-customer@example.com',
+            password='CustomerPassword123!',
+            role='customer',
+        )
+        category = Category.objects.create(name='Dining')
+        self.make_visible_product(category, 'Dining Table')
+        self.client.force_authenticate(user=customer)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['categories'][0]['id'], category.id)
+
+    def test_admin_category_api_remains_available_with_its_existing_contract(self):
+        admin = User.objects.create_user(
+            username='public-category-admin',
+            email='public-category-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+        )
+        self.client.force_authenticate(user=admin)
+
+        response = self.client.get('/api/admin/categories/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('count', response.data)
+        self.assertIn('categories', response.data)
 
 
 class AdminProductDetailUpdateAPITests(TestCase):

@@ -324,3 +324,16 @@ class CustomerProductListSerializer(serializers.ModelSerializer):
 
     def get_availability(self, obj):
         return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'
+
+
+class CustomerRelatedProductSerializer(serializers.ModelSerializer):
+    category = CustomerProductCategorySerializer(read_only=True)
+    images = ProductImageListSerializer(many=True, read_only=True)
+    availability = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Product
+        fields = ('id', 'name', 'slug', 'price', 'category', 'availability', 'images')
+
+    def get_availability(self, obj):
+        return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'

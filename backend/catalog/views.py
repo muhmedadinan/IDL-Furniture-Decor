@@ -3,7 +3,7 @@ import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework import status
@@ -22,6 +22,8 @@ from .serializers import (
     AdminProductListSerializer,
     CustomerProductListQuerySerializer,
     CustomerProductListSerializer,
+    CustomerProductCategorySerializer,
+    CustomerRelatedProductSerializer,
     ProductSerializer,
     ProductImageSerializer,
     ProductImageMetadataUpdateSerializer,
@@ -199,6 +201,88 @@ class CustomerProductListAPIView(APIView):
             context={'request': request},
         )
         return paginator.get_paginated_response(serializer.data)
+
+
+class CustomerCategoryListAPIView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        customer_visible_products = Product.objects.filter(
+            category_id=OuterRef('pk'),
+            is_deleted=False,
+            is_published=True,
+            stock_quantity__gt=0,
+        )
+        categories = Category.objects.filter(
+            is_active=True,
+            is_deleted=False,
+        ).annotate(
+            has_customer_visible_products=Exists(customer_visible_products),
+        ).filter(
+            has_customer_visible_products=True,
+        ).order_by(
+            Lower('name'), 'id',
+        )
+        serializer = CustomerProductCategorySerializer(categories, many=True)
+        return Response({
+            'success': True,
+            'message': 'Categories retrieved successfully.',
+            'categories': serializer.data,
+        }, status=status.HTTP_200_OK)
+
+
+class CustomerProductDetailAPIView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, slug):
+        product = Product.objects.filter(
+            slug=slug,
+            is_deleted=False,
+            is_published=True,
+            category__is_active=True,
+            category__is_deleted=False,
+        ).select_related(
+            'category',
+        ).prefetch_related(
+            Prefetch('images', queryset=ProductImage.objects.order_by('sort_order', 'id')),
+        ).first()
+
+        if product is None:
+            return Response({
+                'success': False,
+                'message': 'Product not found.',
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        related_products = Product.objects.filter(
+            category_id=product.category_id,
+            is_deleted=False,
+            is_published=True,
+            stock_quantity__gt=0,
+            category__is_active=True,
+            category__is_deleted=False,
+        ).exclude(
+            pk=product.pk,
+        ).select_related(
+            'category',
+        ).prefetch_related(
+            Prefetch('images', queryset=ProductImage.objects.order_by('sort_order', 'id')),
+        ).order_by(
+            '-created_at', '-id',
+        )[:4]
+
+        return Response({
+            'success': True,
+            'message': 'Product retrieved successfully.',
+            'product': CustomerProductListSerializer(
+                product,
+                context={'request': request},
+            ).data,
+            'related_products': CustomerRelatedProductSerializer(
+                related_products,
+                many=True,
+                context={'request': request},
+            ).data,
+        }, status=status.HTTP_200_OK)
 
 
 class AdminProductDetailAPIView(APIView):

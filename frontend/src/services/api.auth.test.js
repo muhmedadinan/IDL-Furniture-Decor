@@ -130,6 +130,86 @@ describe("shared API JWT refresh", () => {
         assert.equal(sessionStorage.getItem("refresh_token"), "rotated-admin-refresh");
     });
 
+    test("customer cart requests refresh and retry through the existing shared flow", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        const seenAuthorization = [];
+        axios.post = async (url, body) => {
+            refreshCalls += 1;
+            assert.equal(url, "http://api.test/api/token/refresh/");
+            assert.equal(body.refresh, "valid-refresh");
+            return { data: { access: "fresh-cart-access", refresh: "rotated-cart-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            const authorization = config.headers.get("Authorization");
+            seenAuthorization.push(authorization);
+            if (authorization === "Bearer expired-access") throw unauthorized(config);
+            return { status: 200, statusText: "OK", headers: {}, config, data: { success: true } };
+        };
+
+        const response = await api.get("cart/");
+
+        assert.equal(response.data.success, true);
+        assert.equal(refreshCalls, 1);
+        assert.ok(seenAuthorization.includes("Bearer expired-access"));
+        assert.ok(seenAuthorization.includes("Bearer fresh-cart-access"));
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-cart-refresh");
+    });
+
+    test("customer wishlist requests refresh and retry through the existing shared flow", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        const seenAuthorization = [];
+        axios.post = async () => {
+            refreshCalls += 1;
+            return { data: { access: "fresh-wishlist-access", refresh: "rotated-wishlist-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            const authorization = config.headers.get("Authorization");
+            seenAuthorization.push(authorization);
+            if (authorization === "Bearer expired-access") throw unauthorized(config);
+            return { status: 200, statusText: "OK", headers: {}, config, data: { success: true } };
+        };
+
+        const response = await api.get("wishlist/");
+
+        assert.equal(response.data.success, true);
+        assert.equal(refreshCalls, 1);
+        assert.ok(seenAuthorization.includes("Bearer expired-access"));
+        assert.ok(seenAuthorization.includes("Bearer fresh-wishlist-access"));
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-wishlist-refresh");
+    });
+
+    test("admin sessions do not use customer refresh handling for cart requests", async () => {
+        sessionStorage.setItem("access_token", "admin-access");
+        sessionStorage.setItem("refresh_token", "admin-refresh");
+        sessionStorage.setItem("user", JSON.stringify({ role: "admin" }));
+        let refreshCalls = 0;
+        axios.post = async () => { refreshCalls += 1; throw new Error("must not refresh"); };
+        api.defaults.adapter = async (config) => { throw unauthorized(config); };
+
+        await assert.rejects(api.get("cart/"));
+
+        assert.equal(refreshCalls, 0);
+        assert.equal(sessionStorage.getItem("user"), JSON.stringify({ role: "admin" }));
+        assert.equal(sessionStorage.getItem("refresh_token"), "admin-refresh");
+    });
+
+    test("admin sessions do not use customer refresh handling for wishlist requests", async () => {
+        sessionStorage.setItem("access_token", "admin-access");
+        sessionStorage.setItem("refresh_token", "admin-refresh");
+        sessionStorage.setItem("user", JSON.stringify({ role: "admin" }));
+        let refreshCalls = 0;
+        axios.post = async () => { refreshCalls += 1; throw new Error("must not refresh"); };
+        api.defaults.adapter = async (config) => { throw unauthorized(config); };
+
+        await assert.rejects(api.get("wishlist/"));
+
+        assert.equal(refreshCalls, 0);
+        assert.equal(sessionStorage.getItem("user"), JSON.stringify({ role: "admin" }));
+        assert.equal(sessionStorage.getItem("refresh_token"), "admin-refresh");
+    });
+
     test("failed refresh clears the session and redirects to the role-specific login", async () => {
         setCustomerSession();
         axios.post = async () => { throw new Error("refresh rejected"); };

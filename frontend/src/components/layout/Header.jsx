@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { useCart } from "../../context/CartContext.js";
 import {
   Search,
   Heart,
@@ -16,6 +17,11 @@ function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [failedImage, setFailedImage] = useState(null);
   const { isAuthenticated, user, logout } = useAuth();
+  const { itemCount, loading: cartLoading } = useCart();
+  const showCartCount = isAuthenticated
+    && user?.role === "customer"
+    && !cartLoading
+    && itemCount > 0;
   const navigate = useNavigate();
   const imageUrl = user?.profile_image
     ? (() => {
@@ -58,8 +64,17 @@ function Header() {
             <Heart />
           </Link>
 
-          <Link to="/cart" aria-label="Shopping cart" className="header-icon">
-            <ShoppingCart />
+          <Link
+            to="/cart"
+            aria-label={`Shopping cart${showCartCount ? `, ${itemCount} items` : ""}`}
+            className="header-icon header-cart-link"
+          >
+            <ShoppingCart aria-hidden="true" />
+            {showCartCount && (
+              <span className="header-cart-count" aria-hidden="true">
+                {itemCount > 99 ? "99+" : itemCount}
+              </span>
+            )}
           </Link>
 
           {isAuthenticated ? <>

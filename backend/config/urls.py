@@ -30,6 +30,8 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/accounts/', include('accounts.urls')),
     path('api/products/', include('catalog.customer_urls')),
+    path('api/cart/', include('catalog.cart_urls')),
+    path('api/wishlist/', include('catalog.wishlist_urls')),
     path('api/admin/auth/login/', AdminLoginAPIView.as_view(), name='admin-login'),
     path('api/admin/', include('accounts.admin_urls')),
     path('api/admin/', include('catalog.urls')),

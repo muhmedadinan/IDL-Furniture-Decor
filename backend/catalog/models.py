@@ -2,6 +2,7 @@ from decimal import Decimal
 from pathlib import PurePosixPath
 from uuid import uuid4
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Q
@@ -345,6 +346,88 @@ class Product(models.Model):
             self.updated_at = now
 
         return count, {self._meta.label: count}
+
+
+class Cart(models.Model):
+    customer = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='cart',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Cart {self.pk}'
+
+
+class CartItem(models.Model):
+    cart = models.ForeignKey(
+        Cart,
+        on_delete=models.CASCADE,
+        related_name='items',
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name='cart_items',
+    )
+    quantity = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=('cart', 'product'),
+                name='catalog_cartitem_cart_product_uniq',
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity__gt=0),
+                name='catalog_cartitem_quantity_positive',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.quantity} x {self.product}'
+
+
+class Wishlist(models.Model):
+    customer = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='wishlist',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Wishlist {self.pk}'
+
+
+class WishlistItem(models.Model):
+    wishlist = models.ForeignKey(
+        Wishlist,
+        on_delete=models.CASCADE,
+        related_name='items',
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name='wishlist_items',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=('wishlist', 'product'),
+                name='catalog_wishlistitem_wishlist_product_uniq',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.product} in wishlist {self.wishlist_id}'
 
 
 def product_image_upload_to(instance, filename):

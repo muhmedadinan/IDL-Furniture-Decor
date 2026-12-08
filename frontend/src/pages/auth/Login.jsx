@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { loginUser } from "../../services/authService";
 import { useAuth } from "../../context/AuthContext";
+import { getSafeLoginDestination } from "../../utils/loginRedirect.js";
 
 import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
@@ -87,7 +88,7 @@ const Login = () => {
             login(response.user, response.tokens);
 
             // Redirect after successful login
-            navigate("/", { replace: true });
+            navigate(getSafeLoginDestination(location.state?.from), { replace: true });
 
         } catch (error) {
             const responseData = error.response?.data;

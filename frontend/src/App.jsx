@@ -1,8 +1,12 @@
 import { Routes, Route } from "react-router-dom";
 import ProtectedRoute from "./components/common/ProtectedRoute";
 import AdminProtectedRoute from "./components/common/AdminProtectedRoute";
+import CartPage from "./pages/cart/CartPage";
+import WishlistPage from "./pages/wishlist/WishlistPage";
 
 import HomePage from "./pages/home/HomePage";
+import ProductListing from "./pages/home/ProductListing";
+import ProductDetails from "./pages/home/ProductDetails";
 import Register from "./pages/auth/Register";
 import VerifyOTP from "./pages/auth/VerifyOTP";
 import Login from "./pages/auth/Login";
@@ -30,6 +34,8 @@ const App = () => {
         <Routes>
             {/* Public routes */}
             <Route path="/" element={<HomePage />} />
+            <Route path="/shop" element={<ProductListing />} />
+            <Route path="/product/:slug" element={<ProductDetails />} />
             <Route path="/login" element={<Login />} />
             <Route path="/admin/login" element={<AdminLogin />} />
             <Route path="/register" element={<Register />} />
@@ -40,6 +46,8 @@ const App = () => {
 
             {/* Protected customer routes */}
             <Route element={<ProtectedRoute />}>
+                <Route path="/cart" element={<CartPage />} />
+                <Route path="/wishlist" element={<WishlistPage />} />
                 <Route path="/profile" element={<Profile />} />
                 <Route path="/edit-profile" element={<EditProfile />} />
                 <Route path="/addresses" element={<Addresses />} />
