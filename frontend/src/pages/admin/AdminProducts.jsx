@@ -12,6 +12,8 @@ import {
     X,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError } from "../../utils/notifications.js";
 import { getAdminCategories } from "../../services/adminCategoryService";
 import { deleteAdminProduct, getAdminProducts } from "../../services/adminProductService";
 import "./AdminProducts.css";
@@ -292,7 +294,8 @@ export default function AdminProducts() {
                     setReloadKey((currentKey) => currentKey + 1);
                 }
             } else {
-                setDeleteError(getApiError(requestError, "The product could not be deleted. Please try again."));
+                setDeleteError("");
+                notifyError(getApiError(requestError, "The product could not be deleted. Please try again."));
             }
         } finally {
             setDeleting(false);
@@ -332,14 +335,14 @@ export default function AdminProducts() {
                 </Link>
             </div>
 
-            {successMessage && (
-                <div className="admin-products-success" role="status">
-                    <span>{successMessage}</span>
-                    <button type="button" onClick={() => setSuccessMessage("")} aria-label="Dismiss success message">
-                        <X size={15} aria-hidden="true" />
-                    </button>
-                </div>
-            )}
+            <FeedbackMessage
+                as="div"
+                type="success"
+                message={successMessage}
+                className="admin-products-success"
+                onDismiss={() => setSuccessMessage("")}
+                dismissible
+            />
 
             <div className="admin-products-toolbar" role="search">
                 <div className="admin-products-filter-field admin-products-search-group">
@@ -426,7 +429,7 @@ export default function AdminProducts() {
             </div>
 
             {categoryError && (
-                <div className="admin-products-category-error" role="status">
+                <div className="admin-products-category-error" role="alert">
                     <span>{categoryError}</span>
                     <button type="button" onClick={() => setCategoryReloadKey((current) => current + 1)} disabled={loadingCategories}>
                         Retry categories

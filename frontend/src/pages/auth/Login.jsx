@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { loginUser } from "../../services/authService";
@@ -9,6 +9,8 @@ import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import Button from "../../components/common/Button";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 import "./Login.css";
 
@@ -31,7 +33,6 @@ const Login = () => {
 
     const [errors, setErrors] = useState({});
     const [loading, setLoading] = useState(false);
-    const [formError, setFormError] = useState("");
     const [successMessage, setSuccessMessage] = useState(location.state?.successMessage || "");
 
     // Handle input changes
@@ -48,7 +49,6 @@ const Login = () => {
             [name]: "",
         }));
 
-        setFormError("");
     };
 
     // Basic frontend validation
@@ -72,7 +72,6 @@ const Login = () => {
     const handleSubmit = async (e) => {
         e.preventDefault();
 
-        setFormError("");
         setSuccessMessage("");
 
         if (!validateForm()) {
@@ -86,6 +85,7 @@ const Login = () => {
 
             // Store user and tokens through AuthContext
             login(response.user, response.tokens);
+            notifySuccess(response.message || "Welcome back.", { position: "top-center" });
 
             // Redirect after successful login
             navigate(getSafeLoginDestination(location.state?.from), { replace: true });
@@ -94,17 +94,22 @@ const Login = () => {
             const responseData = error.response?.data;
 
             if (responseData?.errors) {
-                setErrors(responseData.errors);
+                const fieldErrors = responseData.errors;
+                setErrors(fieldErrors);
+                if (!fieldErrors.email && !fieldErrors.password) {
+                    notifyError(responseData.message || "Login failed. Please try again.", { position: "top-center" });
+                }
             } else {
-                setFormError(
-                    responseData?.message ||
-                    "Login failed. Please try again."
-                );
+                notifyError(responseData?.message || "Login failed. Please try again.", { position: "top-center" });
             }
         } finally {
             setLoading(false);
         }
     };
+
+    useEffect(() => {
+        if (sessionMessage) notifyError(sessionMessage, { position: "top-center" });
+    }, [sessionMessage]);
 
     return (
         <AuthLayout
@@ -113,23 +118,13 @@ const Login = () => {
         >
             <form onSubmit={handleSubmit} noValidate>
 
-                {successMessage && (
-                    <div className="form-success" role="status">
-                        {successMessage}
-                    </div>
-                )}
-
-                {sessionMessage && (
-                    <div className="form-error" role="alert">
-                        {sessionMessage}
-                    </div>
-                )}
-
-                {formError && (
-                    <div className="form-error">
-                        {formError}
-                    </div>
-                )}
+                <FeedbackMessage
+                    as="div"
+                    type="success"
+                    message={successMessage}
+                    className="form-success"
+                    onDismiss={() => setSuccessMessage("")}
+                />
 
                 <InputField
                     label="Email Address"

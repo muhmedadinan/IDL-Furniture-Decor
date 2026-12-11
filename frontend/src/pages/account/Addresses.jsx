@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import MainLayout from "../../components/layout/MainLayout";
 import Button from "../../components/common/Button";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError } from "../../utils/notifications.js";
 import { createAddress, deleteAddress, getAddresses, setDefaultAddress, updateAddress } from "../../services/accountService";
 import "./account.css";
 
@@ -55,18 +57,25 @@ export default function Addresses() {
             setNotice(result.message || "Address saved."); setForm(null); setEditingId(null); await refreshAddresses();
         } catch (err) {
             const errors = err.response?.data?.errors;
-            setError(errors ? Object.values(errors).flat()[0] : err.response?.data?.message || "Could not save this address.");
+            if (errors) setError(Object.values(errors).flat()[0]);
+            else notifyError(err.response?.data?.message || "Could not save this address.");
         } finally { setSaving(false); }
     };
     const action = async (callback, successText) => {
         setError(""); setNotice("");
         try { const result = await callback(); setNotice(result.message || successText); await refreshAddresses(); }
-        catch (err) { setError(err.response?.data?.message || "That address action failed."); }
+        catch (err) { notifyError(err.response?.data?.message || "That address action failed."); }
     };
 
     return <MainLayout><main className="account-page">
         <div className="account-heading"><div><p className="account-eyebrow">MY ACCOUNT</p><h1>Saved addresses</h1><p>Manage the addresses you use for delivery.</p></div>{!form && <Button onClick={() => { setForm({ ...blankAddress }); setEditingId(null); setError(""); }}>Add address</Button>}</div>
-        {error && <p className="account-alert" role="alert">{error}</p>}{notice && <p className="account-success" role="status">{notice}</p>}
+        {error && <p className="account-alert" role="alert">{error}</p>}
+        <FeedbackMessage
+            type="success"
+            message={notice}
+            className="account-success"
+            onDismiss={() => setNotice("")}
+        />
         {form && <form className="account-card address-form" onSubmit={submit}><h2>{editingId ? "Edit address" : "New address"}</h2><div className="address-fields">{fields.map(([name, label]) => <label key={name} className={name.startsWith("address_line") ? "address-field-wide" : ""}>{label}<input name={name} value={form[name]} onChange={(event) => setForm({ ...form, [name]: event.target.value })} required={name !== "address_line_2"} /></label>)}<label>Address type<select value={form.address_type} onChange={(event) => setForm({ ...form, address_type: event.target.value })}><option value="home">Home</option><option value="work">Work</option><option value="other">Other</option></select></label></div><div className="account-form-actions"><button className="account-button account-button-secondary" type="button" onClick={() => setForm(null)}>Cancel</button><Button type="submit" loading={saving} disabled={saving}>{saving ? "Saving…" : "Save address"}</Button></div></form>}
         {loading ? <p>Loading your addresses…</p> : addresses.length === 0 && !form ? <section className="account-card address-empty"><h2>No saved addresses yet</h2><p>Add an address to make delivery details easier to manage.</p><Button onClick={() => setForm({ ...blankAddress })}>Add your first address</Button></section> : <div className="address-list">{addresses.map((address) => <article className="account-card address-card" key={address.id}><div className="address-card-heading"><div><span className="address-type">{address.address_type}</span>{address.is_default && <span className="default-badge">Default</span>}</div><strong>{address.full_name}</strong></div><p>{address.address_line_1}{address.address_line_2 ? `, ${address.address_line_2}` : ""}<br />{address.city}, {address.state} {address.postal_code}<br />{address.country}</p><p>{address.phone_number}</p><div className="address-actions"><button type="button" onClick={() => startEdit(address)}>Edit</button>{!address.is_default && <button type="button" onClick={() => action(() => setDefaultAddress(address.id), "Default address updated.")}>Set as default</button>}<button type="button" className="address-delete" onClick={() => action(() => deleteAddress(address.id), "Address deleted.")}>Delete</button></div></article>)}</div>}
     </main></MainLayout>;

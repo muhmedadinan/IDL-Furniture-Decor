@@ -3,6 +3,8 @@ import { ArrowLeft, Ban, UserRound } from "lucide-react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { blockAdminCustomer, getAdminCustomer, unblockAdminCustomer } from "../../services/adminCustomerService";
 import CustomerStatusDialog from "../../components/admin/CustomerStatusDialog";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError } from "../../utils/notifications.js";
 import "./AdminCustomerDetails.css";
 
 function CustomerProfileAvatar({ customer, name }) {
@@ -150,7 +152,8 @@ export default function AdminCustomerDetails() {
             setStatusMessage(expectedBlocked ? "Customer blocked successfully." : "Customer unblocked successfully.");
             setStatusDialogOpen(false);
         } catch (requestError) {
-            setStatusError(
+            setStatusError("");
+            notifyError(
                 requestError.response?.data?.message
                 || requestError.response?.data?.detail
                 || requestError.message
@@ -188,7 +191,7 @@ export default function AdminCustomerDetails() {
                 </div>
             ) : (
                 <>
-                    {statusMessage && <p className="admin-customer-action-notice" role="status" aria-live="polite">{statusMessage}</p>}
+                    <FeedbackMessage type="success" message={statusMessage} className="admin-customer-action-notice" onDismiss={() => setStatusMessage("")} />
                     <div className="admin-customer-details-heading-row">
                         <div>
                             <p className="admin-customer-details-eyebrow">CUSTOMER MANAGEMENT</p>

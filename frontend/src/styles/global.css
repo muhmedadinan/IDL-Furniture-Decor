@@ -15,6 +15,72 @@ body {
   min-width: 320px;
 }
 
+:root {
+  --app-error-color: #b42318;
+  --app-success-color: #111111;
+  --app-message-border: #e5e5e5;
+  --app-message-background: #f7f7f7;
+}
+
+body [role="alert"],
+body [class$="-error"],
+body .form-error,
+body .field-error,
+body .input-error-message,
+body .error-message {
+  color: var(--app-error-color);
+  overflow-wrap: anywhere;
+}
+
+body [class*="success"],
+body [class*="notice"],
+body [class*="feedback"] {
+  color: var(--app-success-color);
+  overflow-wrap: anywhere;
+}
+
+body .form-success,
+body .account-success {
+  border: 1px solid var(--app-message-border);
+  background: var(--app-message-background);
+}
+
+.feedback-message {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+body .feedback-message--success {
+  color: var(--app-success-color);
+}
+
+body .feedback-message--error {
+  color: var(--app-error-color);
+}
+
+.feedback-message-text {
+  min-width: 0;
+}
+
+.feedback-message-dismiss {
+  display: grid;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.feedback-message-dismiss svg {
+  width: 17px;
+  height: 17px;
+}
+
 button,
 input,
 textarea,

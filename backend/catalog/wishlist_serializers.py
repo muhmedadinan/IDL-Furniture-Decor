@@ -1,7 +1,23 @@
 from rest_framework import serializers
 
 from .models import Product, WishlistItem
-from .serializers import CustomerProductListSerializer
+from .serializers import CustomerProductCategorySerializer, ProductImageListSerializer
+
+
+class WishlistProductReadSerializer(serializers.ModelSerializer):
+    category = CustomerProductCategorySerializer(read_only=True)
+    images = ProductImageListSerializer(many=True, read_only=True)
+    availability = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Product
+        fields = (
+            'id', 'name', 'slug', 'description', 'price', 'category',
+            'availability', 'images', 'created_at',
+        )
+
+    def get_availability(self, obj):
+        return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'
 
 
 class AddWishlistItemSerializer(serializers.Serializer):
@@ -45,7 +61,7 @@ class WishlistItemReadSerializer(serializers.ModelSerializer):
     def get_product(self, obj):
         if not self.product_is_customer_visible(obj.product):
             return None
-        return CustomerProductListSerializer(
+        return WishlistProductReadSerializer(
             obj.product,
             context=self.context,
         ).data

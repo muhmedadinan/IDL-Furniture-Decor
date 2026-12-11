@@ -30,6 +30,10 @@ export const updateAdminCategory = async (categoryId, data) => (
     (await api.patch(getCategoryPath(categoryId), data)).data
 );
 
+export const setAdminCategoryActive = async (categoryId, isActive) => (
+    updateAdminCategory(categoryId, { is_active: isActive })
+);
+
 export const deleteAdminCategory = async (categoryId) => (
     (await api.delete(getCategoryPath(categoryId))).data
 );

@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ImageOff, Minus, Plus, ShoppingBag, Trash2, X } from "lucide-react";
 
 import LoadingSpinner from "../../components/common/LoadingSpinner";
 import MainLayout from "../../components/layout/MainLayout";
 import { useCart } from "../../context/CartContext.js";
+import {
+    getProductQuantityLimit,
+    getQuantityAfterDecrease,
+    MAX_CART_ITEM_QUANTITY,
+} from "../../utils/productQuantityLimit.js";
+import { getProductDetailsNavigationState } from "../../utils/productNavigation.js";
 
 import "./CartPage.css";
-
-const MAX_QUANTITY = 99;
 
 const currencyFormatter = new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -122,18 +126,17 @@ function ClearCartDialog({ busy, error, onCancel, onConfirm }) {
 }
 
 function CartPage() {
+    const location = useLocation();
     const {
         cart,
         loading,
         mutating,
         error,
-        notice,
         refreshCart,
         updateItemQuantity,
         removeItem,
         clearItems,
         clearError,
-        dismissNotice,
     } = useCart();
     const [clearDialogOpen, setClearDialogOpen] = useState(false);
     const [failedImages, setFailedImages] = useState(() => new Set());
@@ -187,15 +190,6 @@ function CartPage() {
                     <h1>Your shopping cart</h1>
                     <p>Review your selected pieces.</p>
                 </header>
-
-                {notice && (
-                    <div className="customer-cart-notice" role="status">
-                        <span>{notice}</span>
-                        <button type="button" onClick={dismissNotice} aria-label="Dismiss message">
-                            <X aria-hidden="true" />
-                        </button>
-                    </div>
-                )}
 
                 {error && !clearDialogOpen && (
                     <div className="customer-cart-error" role="alert">
@@ -253,29 +247,50 @@ function CartPage() {
                                 const imageUrl = getImageUrl(image?.image);
                                 const showImage = imageUrl && !failedImages.has(item.id);
                                 const unavailable = product.availability === "out_of_stock";
+                                const productLimit = getProductQuantityLimit(product.maximum_quantity_per_customer);
+                                const overConfiguredLimit = Number(item.quantity) > productLimit;
+                                const productDetailsPath = typeof product.slug === "string" && product.slug.trim()
+                                    ? `/product/${encodeURIComponent(product.slug)}`
+                                    : null;
+                                const imageContent = showImage ? (
+                                    <img
+                                        src={imageUrl}
+                                        alt={image?.alt_text || product.name || "Product"}
+                                        onError={() => handleImageError(item.id)}
+                                    />
+                                ) : (
+                                    <span className="customer-cart-image-fallback">
+                                        <ImageOff aria-hidden="true" />
+                                        <span>Image unavailable</span>
+                                    </span>
+                                );
 
                                 return (
                                     <article className="customer-cart-item" key={item.id}>
-                                        <div className="customer-cart-item-image">
-                                            {showImage ? (
-                                                <img
-                                                    src={imageUrl}
-                                                    alt={image?.alt_text || product.name || "Product"}
-                                                    onError={() => handleImageError(item.id)}
-                                                />
-                                            ) : (
-                                                <span className="customer-cart-image-fallback">
-                                                    <ImageOff aria-hidden="true" />
-                                                    <span>Image unavailable</span>
-                                                </span>
-                                            )}
-                                        </div>
+                                        {productDetailsPath ? (
+                                            <Link
+                                                className="customer-cart-item-image customer-cart-product-link"
+                                                to={productDetailsPath}
+                                                state={getProductDetailsNavigationState(location)}
+                                                aria-label={`View ${product.name || "product"} details`}
+                                            >
+                                                {imageContent}
+                                            </Link>
+                                        ) : (
+                                            <div className="customer-cart-item-image">
+                                                {imageContent}
+                                            </div>
+                                        )}
 
                                         <div className="customer-cart-item-info">
                                             {product.category?.name && (
                                                 <p className="customer-cart-category">{product.category.name}</p>
                                             )}
-                                            <h3>{product.name || "Product unavailable"}</h3>
+                                            <h3>
+                                                {productDetailsPath
+                                                    ? <Link className="customer-cart-product-name-link" to={productDetailsPath} state={getProductDetailsNavigationState(location)}>{product.name || "View product details"}</Link>
+                                                    : product.name || "Product unavailable"}
+                                            </h3>
                                             <p className="customer-cart-unit-price">
                                                 {formatPrice(item.unit_price)} <span>each</span>
                                             </p>
@@ -285,12 +300,19 @@ function CartPage() {
                                                 </p>
                                             )}
                                             <div className="customer-cart-item-controls">
+                                                <p className="customer-cart-quantity-limit" role="status">
+                                                    This product has a limit of {productLimit} per customer.
+                                                    {overConfiguredLimit && ` Your current quantity is above this limit. Reduce it to ${productLimit} or remove this item.`}
+                                                </p>
                                                 <div className="customer-cart-quantity" aria-label={`Quantity for ${product.name || "product"}`}>
                                                     <button
                                                         type="button"
                                                         aria-label={`Decrease ${product.name || "product"} quantity`}
                                                         disabled={mutating || unavailable || item.quantity <= 1}
-                                                        onClick={() => handleQuantityChange(item.id, item.quantity - 1)}
+                                                        onClick={() => handleQuantityChange(
+                                                            item.id,
+                                                            getQuantityAfterDecrease(Number(item.quantity), productLimit),
+                                                        )}
                                                     >
                                                         <Minus aria-hidden="true" />
                                                     </button>
@@ -298,7 +320,7 @@ function CartPage() {
                                                     <button
                                                         type="button"
                                                         aria-label={`Increase ${product.name || "product"} quantity`}
-                                                        disabled={mutating || unavailable || item.quantity >= MAX_QUANTITY}
+                                                        disabled={mutating || unavailable || item.quantity >= productLimit || item.quantity >= MAX_CART_ITEM_QUANTITY}
                                                         onClick={() => handleQuantityChange(item.id, item.quantity + 1)}
                                                     >
                                                         <Plus aria-hidden="true" />

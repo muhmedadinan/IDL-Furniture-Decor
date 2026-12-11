@@ -7,11 +7,11 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Q
 from django.db.models.functions import Lower
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.utils import timezone
 from django.utils.text import slugify
 
-from .constants import MAX_PRODUCT_IMAGES
+from .constants import MAX_CART_ITEM_QUANTITY, MAX_PRODUCT_IMAGES
 from .image_processing import process_product_image
 
 
@@ -221,6 +221,13 @@ class Product(models.Model):
         default=0,
         validators=[MinValueValidator(0)],
     )
+    maximum_quantity_per_customer = models.PositiveSmallIntegerField(
+        default=MAX_CART_ITEM_QUANTITY,
+        validators=[
+            MinValueValidator(1),
+            MaxValueValidator(MAX_CART_ITEM_QUANTITY),
+        ],
+    )
     is_published = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -247,6 +254,13 @@ class Product(models.Model):
             models.CheckConstraint(
                 condition=Q(stock_quantity__gte=0),
                 name='catalog_product_stock_nonnegative',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(maximum_quantity_per_customer__gte=1)
+                    & Q(maximum_quantity_per_customer__lte=MAX_CART_ITEM_QUANTITY)
+                ),
+                name='catalog_product_customer_quantity_limit_range',
             ),
         ]
 

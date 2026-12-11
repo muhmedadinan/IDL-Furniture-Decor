@@ -8,6 +8,7 @@ import Button from "../../components/common/Button";
 import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import LoadingSpinner from "../../components/common/LoadingSpinner";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 import "./AdminLogin.css";
 
@@ -18,7 +19,6 @@ export default function AdminLogin() {
     const { login, isAuthenticated, loading: authLoading, user } = useAuth();
     const [formData, setFormData] = useState({ email: "", password: "" });
     const [errors, setErrors] = useState({});
-    const [formError, setFormError] = useState("");
     const [loading, setLoading] = useState(false);
     const [sessionMessage] = useState(() => {
         const message = sessionStorage.getItem("auth_expired_message") || "";
@@ -32,11 +32,14 @@ export default function AdminLogin() {
         }
     }, [authLoading, isAuthenticated, navigate, user?.role]);
 
+    useEffect(() => {
+        if (sessionMessage) notifyError(sessionMessage, { position: "top-center" });
+    }, [sessionMessage]);
+
     const handleChange = (event) => {
         const { name, value } = event.target;
         setFormData((current) => ({ ...current, [name]: value }));
         setErrors((current) => ({ ...current, [name]: "" }));
-        setFormError("");
     };
 
     const validateForm = () => {
@@ -61,7 +64,6 @@ export default function AdminLogin() {
         event.preventDefault();
         if (loading) return;
 
-        setFormError("");
         if (!validateForm()) return;
 
         setLoading(true);
@@ -74,11 +76,12 @@ export default function AdminLogin() {
                 !response.tokens?.access ||
                 !response.tokens?.refresh
             ) {
-                setFormError(response?.message || "Unable to verify administrator access.");
+                notifyError(response?.message || "Unable to verify administrator access.", { position: "top-center" });
                 return;
             }
 
             login(response.user, response.tokens);
+            notifySuccess(response.message || "Administrator sign in successful.", { position: "top-center" });
             navigate("/admin/dashboard", { replace: true });
         } catch (error) {
             const responseData = error.response?.data;
@@ -91,13 +94,17 @@ export default function AdminLogin() {
                     ]),
                 );
                 setErrors(fieldErrors);
+                if (!fieldErrors.email && !fieldErrors.password) {
+                    notifyError(responseData.message || "Admin login failed. Please try again.", { position: "top-center" });
+                }
             } else if (!error.response) {
-                setFormError("Unable to connect. Check your connection and try again.");
+                notifyError("Unable to connect. Check your connection and try again.", { position: "top-center" });
             } else {
-                setFormError(
+                notifyError(
                     responseData?.message ||
                     responseData?.detail ||
                     "Admin login failed. Please try again.",
+                    { position: "top-center" },
                 );
             }
         } finally {
@@ -117,17 +124,6 @@ export default function AdminLogin() {
             <div className="admin-login-content">
                 <p className="admin-login-label">ADMIN PORTAL</p>
                 <form onSubmit={handleSubmit} noValidate>
-                    {sessionMessage && (
-                        <div className="admin-login-error" role="alert">
-                            {sessionMessage}
-                        </div>
-                    )}
-                    {formError && (
-                        <div className="admin-login-error" role="alert">
-                            {formError}
-                        </div>
-                    )}
-
                     <InputField
                         label="Email address"
                         name="email"

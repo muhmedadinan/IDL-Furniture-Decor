@@ -5,6 +5,7 @@ import { requestPasswordReset } from "../../services/authService";
 import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import Button from "../../components/common/Button";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 import "./PasswordReset.css";
 
@@ -33,18 +34,13 @@ function ForgotPassword() {
             const response = await requestPasswordReset(normalizedEmail);
             sessionStorage.setItem("password_reset_email", normalizedEmail);
             sessionStorage.setItem("password_reset_otp_requested_at", String(Date.now()));
-            navigate("/verify-reset-otp", {
-                replace: true,
-                state: { message: response.message },
-            });
+            notifySuccess(response.message || "If an eligible account exists, a reset code has been sent.", { position: "top-center" });
+            navigate("/verify-reset-otp", { replace: true });
         } catch (requestError) {
             const data = requestError.response?.data;
             const emailError = data?.errors?.email;
-            setError(
-                (Array.isArray(emailError) ? emailError[0] : emailError) ||
-                data?.message ||
-                "We could not process your request. Please try again."
-            );
+            if (emailError) setError(Array.isArray(emailError) ? emailError[0] : emailError);
+            else notifyError(data?.message || "We could not process your request. Please try again.", { position: "top-center" });
         } finally {
             setLoading(false);
         }

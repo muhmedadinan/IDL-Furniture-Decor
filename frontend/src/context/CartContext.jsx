@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthContext";
 import { CartContext } from "./CartContext.js";
 import { getAuthSessionVersion } from "../services/authSession.js";
+import { notifyError, notifySuccess } from "../utils/notifications.js";
 import {
     addCartItem as addCartItemRequest,
     clearCart as clearCartRequest,
@@ -30,7 +31,6 @@ export function CartProvider({ children }) {
         loading: Boolean(sessionKey),
     }));
     const [errorState, setErrorState] = useState({ sessionKey: null, message: "" });
-    const [noticeState, setNoticeState] = useState({ sessionKey: null, message: "" });
     const [mutationState, setMutationState] = useState({ sessionKey: null, mutating: false });
     const mutationLock = useRef(false);
     const requestVersion = useRef(0);
@@ -40,7 +40,6 @@ export function CartProvider({ children }) {
         ? loadState.sessionKey === sessionKey ? loadState.loading : true
         : false;
     const error = sessionKey && errorState.sessionKey === sessionKey ? errorState.message : "";
-    const notice = sessionKey && noticeState.sessionKey === sessionKey ? noticeState.message : "";
     const mutating = Boolean(
         sessionKey
         && mutationState.sessionKey === sessionKey
@@ -101,19 +100,6 @@ export function CartProvider({ children }) {
         };
     }, [sessionKey, loadCart]);
 
-    useEffect(() => {
-        if (!notice || !sessionKey) return undefined;
-        const noticeSessionKey = sessionKey;
-        const timer = window.setTimeout(() => {
-            setNoticeState((current) => (
-                current.sessionKey === noticeSessionKey
-                    ? { sessionKey: noticeSessionKey, message: "" }
-                    : current
-            ));
-        }, 3500);
-        return () => window.clearTimeout(timer);
-    }, [notice, sessionKey]);
-
     const runMutation = useCallback(async (request, successMessage) => {
         if (mutationLock.current || !sessionKey) return null;
 
@@ -122,7 +108,6 @@ export function CartProvider({ children }) {
         requestVersion.current += 1;
         setMutationState({ sessionKey: mutationSessionKey, mutating: true });
         setErrorState({ sessionKey: mutationSessionKey, message: "" });
-        setNoticeState({ sessionKey: mutationSessionKey, message: "" });
 
         try {
             const response = await request();
@@ -130,16 +115,11 @@ export function CartProvider({ children }) {
                 throw new Error(response?.message || "The cart response was invalid.");
             }
             setCartState({ sessionKey: mutationSessionKey, cart: response.cart });
-            setNoticeState({
-                sessionKey: mutationSessionKey,
-                message: response.message || successMessage,
-            });
+            const message = response.message || successMessage;
+            notifySuccess(message);
             return response;
         } catch (requestError) {
-            setErrorState({
-                sessionKey: mutationSessionKey,
-                message: getErrorMessage(requestError),
-            });
+            notifyError(getErrorMessage(requestError));
             throw requestError;
         } finally {
             mutationLock.current = false;
@@ -165,9 +145,6 @@ export function CartProvider({ children }) {
         runMutation(clearCartRequest, "Cart cleared.")
     ), [runMutation]);
     const refreshCart = useCallback(() => loadCart(), [loadCart]);
-    const dismissNotice = useCallback(() => {
-        if (sessionKey) setNoticeState({ sessionKey, message: "" });
-    }, [sessionKey]);
     const clearError = useCallback(() => {
         if (sessionKey) setErrorState({ sessionKey, message: "" });
     }, [sessionKey]);
@@ -183,13 +160,11 @@ export function CartProvider({ children }) {
         loading,
         mutating,
         error,
-        notice,
         refreshCart,
         addItem,
         updateItemQuantity,
         removeItem,
         clearItems,
-        dismissNotice,
         clearError,
     }), [
         cart,
@@ -197,13 +172,11 @@ export function CartProvider({ children }) {
         loading,
         mutating,
         error,
-        notice,
         refreshCart,
         addItem,
         updateItemQuantity,
         removeItem,
         clearItems,
-        dismissNotice,
         clearError,
     ]);
 

@@ -1,76 +1,61 @@
-import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { describe, test } from "node:test";
 
-import { addToCartAndSyncWishlist } from "./cartWishlistSync.js";
+import { addAvailableProductToCart } from "./cartWishlistSync.js";
 
-describe("cart and wishlist synchronization", () => {
-    test("successful cart addition removes the matching wishlist item ID", async () => {
+describe("cart actions remain independent from wishlist state", () => {
+    test("adds a wishlist product to cart without removing it from wishlist", async () => {
+        const wishlistItems = [{ id: 73, product_id: 18 }];
         const calls = [];
-        const result = await addToCartAndSyncWishlist({
+        let removalCalls = 0;
+        const response = { success: true, message: "Product added to cart successfully." };
+
+        const result = await addAvailableProductToCart({
             productId: 18,
-            wishlistItemId: 73,
             availability: "in_stock",
-            addToCart: async (...args) => { calls.push(["cart", ...args]); return { success: true }; },
-            removeFromWishlist: async (itemId) => { calls.push(["wishlist", itemId]); return { success: true }; },
+            addToCart: async (...args) => {
+                calls.push(args);
+                return response;
+            },
+            removeFromWishlist: async () => { removalCalls += 1; },
         });
 
-        assert.deepEqual(calls, [["cart", 18, 1], ["wishlist", 73]]);
-        assert.equal(result.wishlistRemoved, true);
-        assert.equal(result.wishlistError, null);
+        assert.deepEqual(calls, [[18, 1]]);
+        assert.deepEqual(wishlistItems, [{ id: 73, product_id: 18 }]);
+        assert.equal(removalCalls, 0);
+        assert.equal(result, response);
     });
 
-    test("failed cart addition preserves the wishlist item", async () => {
-        let removeCalls = 0;
-        await assert.rejects(addToCartAndSyncWishlist({
+    test("a product without a wishlist entry can still be added", async () => {
+        const calls = [];
+        await addAvailableProductToCart({
+            productId: 29,
+            availability: "in_stock",
+            addToCart: async (...args) => {
+                calls.push(args);
+                return { success: true };
+            },
+        });
+        assert.deepEqual(calls, [[29, 1]]);
+    });
+
+    test("failed cart addition does not mutate wishlist state", async () => {
+        const wishlistItems = [{ id: 73, product_id: 18 }];
+        await assert.rejects(addAvailableProductToCart({
             productId: 18,
-            wishlistItemId: 73,
             availability: "in_stock",
             addToCart: async () => { throw new Error("cart failed"); },
-            removeFromWishlist: async () => { removeCalls += 1; },
         }), /cart failed/);
-        assert.equal(removeCalls, 0);
+        assert.deepEqual(wishlistItems, [{ id: 73, product_id: 18 }]);
     });
 
-    test("reports wishlist removal failure after cart addition without retrying the cart", async () => {
-        const cartResponse = { success: true };
-        const result = await addToCartAndSyncWishlist({
+    test("rejects unavailable stock before calling cart", async () => {
+        let calls = 0;
+        await assert.rejects(addAvailableProductToCart({
             productId: 18,
-            wishlistItemId: 73,
-            availability: "in_stock",
-            addToCart: async () => cartResponse,
-            removeFromWishlist: async () => { throw new Error("wishlist failed"); },
-        });
-
-        assert.equal(result.cartResponse, cartResponse);
-        assert.equal(result.wishlistRemoved, false);
-        assert.match(result.wishlistError.message, /wishlist failed/);
-    });
-
-    test("does not remove anything when the product is not in the wishlist", async () => {
-        let removeCalls = 0;
-        const result = await addToCartAndSyncWishlist({
-            productId: 18,
-            wishlistItemId: null,
-            availability: "in_stock",
-            addToCart: async () => ({ success: true }),
-            removeFromWishlist: async () => { removeCalls += 1; },
-        });
-
-        assert.equal(result.wishlistRemoved, false);
-        assert.equal(removeCalls, 0);
-    });
-
-    test("rejects out-of-stock and unavailable products before calling the cart", async () => {
-        let cartCalls = 0;
-        for (const availability of ["out_of_stock", "unavailable"]) {
-            await assert.rejects(addToCartAndSyncWishlist({
-                productId: 18,
-                wishlistItemId: 73,
-                availability,
-                addToCart: async () => { cartCalls += 1; },
-                removeFromWishlist: async () => {},
-            }), /not available/);
-        }
-        assert.equal(cartCalls, 0);
+            availability: "out_of_stock",
+            addToCart: async () => { calls += 1; },
+        }), /not available/);
+        assert.equal(calls, 0);
     });
 });

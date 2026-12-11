@@ -4,6 +4,8 @@ import { UserRound, X } from "lucide-react";
 import MainLayout from "../../components/layout/MainLayout";
 import AccountSecuritySettings from "./AccountSecuritySettings";
 import Button from "../../components/common/Button";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError } from "../../utils/notifications.js";
 import { useAuth } from "../../context/AuthContext";
 import { deleteProfileImage, uploadProfileImage } from "../../services/accountService";
 import "./account.css";
@@ -176,11 +178,9 @@ export default function Profile() {
         } catch (uploadError) {
             const data = uploadError.response?.data;
             const imageErrors = data?.errors?.profile_image;
-            setImageMessage({
-                type: "error",
-                text: (Array.isArray(imageErrors) ? imageErrors[0] : imageErrors) ||
-                    data?.message || uploadError.message || "Could not upload your profile image.",
-            });
+            if (imageErrors) {
+                setImageMessage({ type: "error", text: Array.isArray(imageErrors) ? imageErrors[0] : imageErrors });
+            } else notifyError(data?.message || "Could not upload your profile image.");
         } finally {
             uploadInProgress.current = false;
             setUploadingImage(false);
@@ -206,13 +206,7 @@ export default function Profile() {
             setImageMessage({ type: "success", text: response.message || "Profile image removed." });
             setRemoveDialogOpen(false);
         } catch (deleteError) {
-            setImageMessage({
-                type: "error",
-                text: deleteError.response?.data?.message
-                    || deleteError.response?.data?.detail
-                    || deleteError.message
-                    || "Could not remove your profile image.",
-            });
+            notifyError(deleteError.response?.data?.message || "Could not remove your profile image.");
         } finally {
             deleteInProgress.current = false;
             setDeletingImage(false);
@@ -251,12 +245,14 @@ export default function Profile() {
                 <div className="profile-image-content">
                     <h2>Profile image</h2>
                     <p>JPG, PNG or WEBP. Maximum size 5 MB.</p>
-                    {imageMessage && !removeDialogOpen && (
-                        <p className={imageMessage.type === "error" ? "account-alert" : "account-success"}
-                            role={imageMessage.type === "error" ? "alert" : "status"}>
-                            {imageMessage.text}
-                        </p>
-                    )}
+                    {imageMessage && !removeDialogOpen && (imageMessage.type === "error"
+                        ? <p className="account-alert" role="alert">{imageMessage.text}</p>
+                        : <FeedbackMessage
+                            type="success"
+                            message={imageMessage.text}
+                            className="account-success"
+                            onDismiss={() => setImageMessage(null)}
+                        />)}
                     <input
                         ref={fileInputRef}
                         className="profile-image-file-input"

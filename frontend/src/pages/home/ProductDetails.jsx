@@ -1,14 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Heart, ImageOff, RotateCcw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ImageOff, RotateCcw, X } from "lucide-react";
 
 import MainLayout from "../../components/layout/MainLayout";
+import WishlistIconButton from "../../components/common/WishlistIconButton";
 import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext.js";
 import { useWishlist } from "../../context/WishlistContext.js";
-import { getAuthSessionVersion } from "../../services/authSession.js";
 import { getCustomerProduct } from "../../services/customerProductService";
-import { addToCartAndSyncWishlist } from "../../utils/cartWishlistSync.js";
+import { addAvailableProductToCart } from "../../utils/cartWishlistSync.js";
+import { getProductReturnDestination, getProductReturnLabel } from "../../utils/productNavigation.js";
+import {
+    clearProductImageMagnifier,
+    isProductImageMagnifierVisible,
+    updateProductImageMagnifierFromPointer,
+} from "../../utils/productImageMagnifier.js";
+import {
+    getContainedImageBounds,
+    getContainedImageSize,
+    getNormalizedImagePoint,
+    getZoomCanvasLayout,
+    toggleProductImageViewerZoom,
+} from "../../utils/productImageViewer.js";
+import { toggleWishlistItem } from "../../utils/wishlistToggle.js";
+import { getCustomerStockMessage, getLowStockWarning } from "../../utils/customerStockMessage.js";
 
 import "./ProductDetails.css";
 
@@ -39,13 +54,9 @@ const getErrorMessage = (error) => {
     return data?.message || data?.detail || error.message || "Product details could not be loaded.";
 };
 
-const getWishlistErrorMessage = (error) => {
-    const data = error.response?.data;
-    const fieldErrors = data?.errors
-        ? Object.values(data.errors).flat().filter(Boolean).join(" ")
-        : "";
-    return fieldErrors || data?.message || data?.detail || error.message || "Could not update your wishlist.";
-};
+const readViewerViewport = () => (typeof window === "undefined"
+    ? { width: 1024, height: 768 }
+    : { width: window.innerWidth, height: window.innerHeight });
 
 function ProductImageFallback() {
     return (
@@ -56,7 +67,7 @@ function ProductImageFallback() {
     );
 }
 
-function RelatedProductCard({ product }) {
+function RelatedProductCard({ product, returnTo }) {
     const images = Array.isArray(product.images) ? product.images : [];
     const image = images.find((item) => item.is_primary) || images[0];
     const imageUrl = getImageUrl(image?.image);
@@ -64,7 +75,7 @@ function RelatedProductCard({ product }) {
 
     return (
         <article className="product-detail-related-card">
-            <Link to={`/product/${encodeURIComponent(product.slug)}`} aria-label={`View ${product.name}`}>
+            <Link to={`/product/${encodeURIComponent(product.slug)}`} state={{ returnTo }} aria-label={`View ${product.name}`}>
                 <div className="product-detail-related-image">
                     {imageUrl && !imageFailed ? (
                         <img src={imageUrl} alt={image?.alt_text || product.name} loading="lazy" onError={() => setImageFailed(true)} />
@@ -81,6 +92,8 @@ function ProductDetails() {
     const { slug = "" } = useParams();
     const navigate = useNavigate();
     const location = useLocation();
+    const returnDestination = getProductReturnDestination(location.state?.returnTo);
+    const returnLabel = getProductReturnLabel(returnDestination);
     const { isAuthenticated, user, loading: authLoading } = useAuth();
     const { addItem, mutating } = useCart();
     const {
@@ -96,21 +109,23 @@ function ProductDetails() {
     const [errorState, setErrorState] = useState(null);
     const [selectedImage, setSelectedImage] = useState(null);
     const [failedImages, setFailedImages] = useState(() => new Set());
+    const [magnifier, setMagnifier] = useState(null);
     const [zoomOpen, setZoomOpen] = useState(false);
+    const [viewerZoomed, setViewerZoomed] = useState(false);
+    const [viewerZoomLayout, setViewerZoomLayout] = useState(null);
+    const [viewerNaturalSize, setViewerNaturalSize] = useState(null);
+    const [viewerViewportSize, setViewerViewportSize] = useState(readViewerViewport);
     const [addPending, setAddPending] = useState(false);
-    const [addMessage, setAddMessage] = useState("");
-    const [addError, setAddError] = useState("");
     const addPendingRef = useRef(false);
     const [wishlistPending, setWishlistPending] = useState(false);
-    const [wishlistMessage, setWishlistMessage] = useState("");
-    const [wishlistError, setWishlistError] = useState("");
     const wishlistPendingRef = useRef(false);
-    const [wishlistRemovalFailure, setWishlistRemovalFailure] = useState(null);
-    const [wishlistRemovalPending, setWishlistRemovalPending] = useState(false);
-    const wishlistRemovalPendingRef = useRef(false);
     const zoomDialogRef = useRef(null);
     const zoomCloseRef = useRef(null);
     const zoomOpenerRef = useRef(null);
+    const mainImageFrameRef = useRef(null);
+    const mainImageRef = useRef(null);
+    const viewerImageRef = useRef(null);
+    const viewerViewportRef = useRef(null);
     const requestKey = JSON.stringify([slug, retryVersion]);
     const loading = settledRequestKey !== requestKey;
     const product = detailState?.slug === slug ? detailState.product : null;
@@ -120,17 +135,39 @@ function ProductDetails() {
     const selectedIndex = selectedImageId
         ? Math.max(0, images.findIndex((image) => image.id === selectedImageId))
         : Math.max(0, images.findIndex((image) => image.is_primary));
+    const viewerNavigationRef = useRef({ images, selectedIndex, slug });
     const activeImage = images[selectedIndex] || images.find((image) => image.is_primary) || images[0] || null;
     const activeImageUrl = getImageUrl(activeImage?.image);
     const activeImageFailed = activeImage && failedImages.has(`${slug}:${activeImage.id}`);
+    const viewerFitSize = getContainedImageSize(viewerNaturalSize, {
+        width: Math.max(1, viewerViewportSize.width - 48),
+        height: Math.max(1, viewerViewportSize.height - 48),
+    });
+    const viewerImageSize = viewerZoomed && viewerZoomLayout
+        ? { width: viewerZoomLayout.imageWidth, height: viewerZoomLayout.imageHeight }
+        : viewerFitSize;
+    const magnifierVisible = isProductImageMagnifierVisible({
+        activeImageId: activeImage?.id,
+        activeImageUrl,
+        magnifier,
+    });
     const savedItem = product
         ? wishlistItems.find((item) => item.product_id === product.id)
         : null;
     const customerSession = isAuthenticated && user?.role === "customer";
 
+    useEffect(() => {
+        viewerNavigationRef.current = { images, selectedIndex, slug };
+    }, [images, selectedIndex, slug]);
+
     const handleAddToCart = async () => {
-        if (!isAuthenticated || user?.role !== "customer") {
-            navigate("/login");
+        if (authLoading) return;
+        if (isAuthenticated && user?.role === "admin") {
+            navigate("/admin/dashboard");
+            return;
+        }
+        if (!customerSession) {
+            navigate("/login", { state: { from: location } });
             return;
         }
         if (
@@ -138,75 +175,21 @@ function ProductDetails() {
             || addPendingRef.current
             || mutating
             || product.availability !== "in_stock"
-            || (customerSession && wishlistLoading)
-            || (customerSession && wishlistMutating)
-            || wishlistRemovalFailure?.itemId === savedItem?.id
         ) return;
 
         addPendingRef.current = true;
         setAddPending(true);
-        setAddMessage("");
-        setAddError("");
-        setWishlistMessage("");
-        setWishlistError("");
-        setWishlistRemovalFailure(null);
-        const sessionVersion = getAuthSessionVersion();
         try {
-            const result = await addToCartAndSyncWishlist({
+            await addAvailableProductToCart({
                 productId: product.id,
-                wishlistItemId: customerSession ? savedItem?.id : null,
                 availability: product.availability,
                 addToCart: addItem,
-                removeFromWishlist: removeWishlistItem,
             });
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            setAddMessage(result.wishlistRemoved
-                ? "Added to cart and removed from your wishlist."
-                : result.cartResponse.message || "Added to cart.");
-            if (result.wishlistError) {
-                setWishlistRemovalFailure({
-                    itemId: savedItem.id,
-                    message: getWishlistErrorMessage(result.wishlistError),
-                });
-                setAddMessage("Added to cart, but it could not be removed from your wishlist.");
-            }
-        } catch (error) {
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            const data = error.response?.data;
-            const fieldErrors = data?.errors
-                ? Object.values(data.errors).flat().filter(Boolean).join(" ")
-                : "";
-            setAddError(fieldErrors || data?.message || data?.detail || error.message || "Could not add this item to your cart.");
+        } catch {
+            // CartContext displays operation errors through the shared toast system.
         } finally {
             addPendingRef.current = false;
             setAddPending(false);
-        }
-    };
-
-    const handleRetryWishlistRemoval = async () => {
-        if (!wishlistRemovalFailure || wishlistRemovalPendingRef.current || wishlistMutating) return;
-        wishlistRemovalPendingRef.current = true;
-        setWishlistRemovalPending(true);
-        const sessionVersion = getAuthSessionVersion();
-        try {
-            const response = await removeWishlistItem(wishlistRemovalFailure.itemId);
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            if (!response?.success) throw new Error(response?.message || "Wishlist removal was not confirmed.");
-            setWishlistRemovalFailure(null);
-            setWishlistMessage("Removed from your wishlist.");
-        } catch (error) {
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            const data = error.response?.data;
-            const fieldErrors = data?.errors
-                ? Object.values(data.errors).flat().filter(Boolean).join(" ")
-                : "";
-            setWishlistRemovalFailure((current) => current && ({
-                ...current,
-                message: fieldErrors || data?.message || data?.detail || error.message || "Could not remove the item from your wishlist.",
-            }));
-        } finally {
-            wishlistRemovalPendingRef.current = false;
-            setWishlistRemovalPending(false);
         }
     };
 
@@ -224,21 +207,15 @@ function ProductDetails() {
 
         wishlistPendingRef.current = true;
         setWishlistPending(true);
-        setWishlistMessage("");
-        setWishlistError("");
         try {
-            const response = savedItem
-                ? await removeWishlistItem(savedItem.id)
-                : await addWishlistItem(product.id);
-            if (response) {
-                setWishlistMessage(response.message || (savedItem ? "Removed from wishlist." : "Added to wishlist."));
-            }
-        } catch (error) {
-            const data = error.response?.data;
-            const fieldErrors = data?.errors
-                ? Object.values(data.errors).flat().filter(Boolean).join(" ")
-                : "";
-            setWishlistError(fieldErrors || data?.message || data?.detail || error.message || "Could not update your wishlist.");
+            await toggleWishlistItem({
+                savedItem,
+                productId: product.id,
+                addItem: addWishlistItem,
+                removeItem: removeWishlistItem,
+            });
+        } catch {
+            // WishlistContext displays operation errors through the shared toast system.
         } finally {
             wishlistPendingRef.current = false;
             setWishlistPending(false);
@@ -268,16 +245,36 @@ function ProductDetails() {
     useEffect(() => {
         if (!zoomOpen) return undefined;
         const openerElement = zoomOpenerRef.current;
+        const previousBodyOverflow = document.body.style.overflow;
+        const previousRootOverflow = document.documentElement.style.overflow;
+        document.body.style.overflow = "hidden";
+        document.documentElement.style.overflow = "hidden";
         zoomCloseRef.current?.focus();
+        const handleResize = () => setViewerViewportSize(readViewerViewport());
+        window.addEventListener("resize", handleResize);
         const handleKeyDown = (event) => {
-            if (event.key === "Escape") setZoomOpen(false);
-            if (event.key === "ArrowLeft" && images.length > 1) {
-                const nextIndex = (selectedIndex - 1 + images.length) % images.length;
-                setSelectedImage({ slug, id: images[nextIndex].id });
+            if (event.key === "Escape") {
+                setZoomOpen(false);
+                setViewerZoomed(false);
+                setViewerZoomLayout(null);
             }
-            if (event.key === "ArrowRight" && images.length > 1) {
-                const nextIndex = (selectedIndex + 1) % images.length;
-                setSelectedImage({ slug, id: images[nextIndex].id });
+            if (event.key === "ArrowLeft" && viewerNavigationRef.current.images.length > 1) {
+                event.preventDefault();
+                const current = viewerNavigationRef.current;
+                const nextIndex = (current.selectedIndex - 1 + current.images.length) % current.images.length;
+                setSelectedImage({ slug: current.slug, id: current.images[nextIndex].id });
+                setViewerZoomed(false);
+                setViewerNaturalSize(null);
+                setViewerZoomLayout(null);
+            }
+            if (event.key === "ArrowRight" && viewerNavigationRef.current.images.length > 1) {
+                event.preventDefault();
+                const current = viewerNavigationRef.current;
+                const nextIndex = (current.selectedIndex + 1) % current.images.length;
+                setSelectedImage({ slug: current.slug, id: current.images[nextIndex].id });
+                setViewerZoomed(false);
+                setViewerNaturalSize(null);
+                setViewerZoomLayout(null);
             }
             if (event.key === "Tab") {
                 const focusable = zoomDialogRef.current?.querySelectorAll("button:not([disabled])") || [];
@@ -295,12 +292,74 @@ function ProductDetails() {
         document.addEventListener("keydown", handleKeyDown);
         return () => {
             document.removeEventListener("keydown", handleKeyDown);
+            window.removeEventListener("resize", handleResize);
+            document.body.style.overflow = previousBodyOverflow;
+            document.documentElement.style.overflow = previousRootOverflow;
             openerElement?.focus();
         };
-    }, [zoomOpen, images, selectedIndex, slug]);
+    }, [zoomOpen]);
+
+    const closeImageViewer = () => {
+        setZoomOpen(false);
+        setViewerZoomed(false);
+        setViewerZoomLayout(null);
+    };
+
+    const handleViewerImageClick = (event) => {
+        event.stopPropagation();
+        if (viewerZoomed) {
+            setViewerZoomLayout(null);
+            setViewerZoomed(false);
+            return;
+        }
+
+        const image = viewerImageRef.current;
+        const viewport = viewerViewportRef.current;
+        if (!image || !viewport) return;
+        const normalizedPoint = getNormalizedImagePoint({
+            clientX: event.clientX,
+            clientY: event.clientY,
+            imageRect: image.getBoundingClientRect(),
+            naturalWidth: image.naturalWidth,
+            naturalHeight: image.naturalHeight,
+        });
+        if (!normalizedPoint) return;
+        const fittedBounds = getContainedImageBounds(image.getBoundingClientRect(), image.naturalWidth, image.naturalHeight);
+        if (!fittedBounds) return;
+
+        const style = window.getComputedStyle(viewport);
+        const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
+        const paddingRight = Number.parseFloat(style.paddingRight) || 0;
+        const paddingTop = Number.parseFloat(style.paddingTop) || 0;
+        const paddingBottom = Number.parseFloat(style.paddingBottom) || 0;
+        const viewportSize = {
+            width: viewport.clientWidth - viewport.clientLeft - paddingLeft - paddingRight,
+            height: viewport.clientHeight - viewport.clientTop - paddingTop - paddingBottom,
+        };
+        const viewportRect = viewport.getBoundingClientRect();
+        const zoomScale = 1.75;
+        const zoomLayout = getZoomCanvasLayout({
+            imageSize: { width: fittedBounds.width * zoomScale, height: fittedBounds.height * zoomScale },
+            viewportSize,
+            normalizedPoint,
+            screenPoint: {
+                x: event.clientX - viewportRect.left - viewport.clientLeft - paddingLeft,
+                y: event.clientY - viewportRect.top - viewport.clientTop - paddingTop,
+            },
+        });
+        if (!zoomLayout) return;
+        setViewerZoomLayout(zoomLayout);
+        setViewerZoomed(toggleProductImageViewerZoom);
+    };
 
     const selectImage = (index) => {
-        if (images[index]) setSelectedImage({ slug, id: images[index].id });
+        if (images[index]) {
+            setSelectedImage({ slug, id: images[index].id });
+            setViewerZoomed(false);
+            setViewerNaturalSize(null);
+            setViewerZoomLayout(null);
+            clearProductImageMagnifier(setMagnifier);
+        }
     };
 
     const moveImage = (direction) => {
@@ -309,13 +368,48 @@ function ProductDetails() {
     };
 
     const handleImageError = (imageId) => {
+        setZoomOpen(false);
+        setViewerZoomed(false);
+        setViewerNaturalSize(null);
+        setViewerZoomLayout(null);
+        clearProductImageMagnifier(setMagnifier);
         setFailedImages((current) => new Set(current).add(`${slug}:${imageId}`));
     };
+
+    const updateMagnifier = (event) => {
+        if (!activeImageUrl || activeImageFailed) {
+            clearProductImageMagnifier(setMagnifier);
+            return;
+        }
+        updateProductImageMagnifierFromPointer({
+            event,
+            frameElement: mainImageFrameRef.current,
+            imageElement: mainImageRef.current,
+            imageUrl: activeImageUrl,
+            imageId: activeImage?.id,
+            setMagnifier,
+        });
+    };
+
+    useLayoutEffect(() => {
+        const viewport = viewerViewportRef.current;
+        if (!viewport) return;
+        if (!zoomOpen || !viewerZoomed || !viewerZoomLayout) {
+            viewport.scrollLeft = 0;
+            viewport.scrollTop = 0;
+            return;
+        }
+        viewport.scrollLeft = Math.min(viewerZoomLayout.scrollLeft, Math.max(0, viewport.scrollWidth - viewport.clientWidth));
+        viewport.scrollTop = Math.min(viewerZoomLayout.scrollTop, Math.max(0, viewport.scrollHeight - viewport.clientHeight));
+    }, [activeImage?.id, viewerZoomLayout, viewerZoomed, zoomOpen]);
 
     if (loading) {
         return (
             <MainLayout>
                 <main className="product-detail-page" aria-busy="true">
+                    <Link className="product-detail-back-link" to={returnDestination}>
+                        <ChevronLeft aria-hidden="true" /> {returnLabel}
+                    </Link>
                     <p className="product-detail-breadcrumb"><Link to="/shop">Shop</Link> / Loading product</p>
                     <div className="product-detail-loading" role="status">Loading product details...</div>
                 </main>
@@ -336,7 +430,7 @@ function ProductDetails() {
                                 <RotateCcw aria-hidden="true" /> Retry
                             </button>
                         )}
-                        <Link className="product-detail-button-link" to="/shop">Back to shop</Link>
+                        <Link className="product-detail-button-link" to={returnDestination}>{returnLabel}</Link>
                     </section>
                 </main>
             </MainLayout>
@@ -348,6 +442,9 @@ function ProductDetails() {
     return (
         <MainLayout>
             <main className="product-detail-page">
+                <Link className="product-detail-back-link" to={returnDestination}>
+                    <ChevronLeft aria-hidden="true" /> {returnLabel}
+                </Link>
                 <nav className="product-detail-breadcrumb" aria-label="Breadcrumb">
                     <Link to="/shop">Shop</Link>
                     <span aria-hidden="true">/</span>
@@ -358,24 +455,45 @@ function ProductDetails() {
 
                 <section className="product-detail-layout">
                     <div className="product-detail-gallery">
-                        <div className="product-detail-main-image">
+                        <div
+                            ref={mainImageFrameRef}
+                            className="product-detail-main-image"
+                            onMouseEnter={updateMagnifier}
+                            onMouseMove={updateMagnifier}
+                            onMouseLeave={() => clearProductImageMagnifier(setMagnifier)}
+                        >
                             {activeImageUrl && !activeImageFailed ? (
-                                <img
-                                    src={activeImageUrl}
-                                    alt={activeImage?.alt_text || product.name}
-                                    onError={() => handleImageError(activeImage.id)}
-                                />
-                            ) : <ProductImageFallback />}
-                            {activeImageUrl && !activeImageFailed && (
                                 <button
                                     ref={zoomOpenerRef}
-                                    className="product-detail-zoom-button"
+                                    className="product-detail-image-trigger"
                                     type="button"
-                                    onClick={() => setZoomOpen(true)}
-                                    aria-label="Zoom product image"
+                                    onClick={() => {
+                                        setViewerZoomed(false);
+                                        setViewerNaturalSize(null);
+                                        setViewerZoomLayout(null);
+                                        setZoomOpen(true);
+                                    }}
+                                    aria-label={`Open full-screen image viewer for ${activeImage?.alt_text || product.name}`}
                                 >
-                                    Inspect image
+                                    <img
+                                        ref={mainImageRef}
+                                        src={activeImageUrl}
+                                        alt={activeImage?.alt_text || product.name}
+                                        onError={() => handleImageError(activeImage.id)}
+                                    />
                                 </button>
+                            ) : <ProductImageFallback />}
+                            {magnifierVisible && (
+                                <span
+                                    className="product-detail-magnifier-lens"
+                                    aria-hidden="true"
+                                    style={{
+                                        left: magnifier.lens.left,
+                                        top: magnifier.lens.top,
+                                        width: magnifier.lens.width,
+                                        height: magnifier.lens.height,
+                                    }}
+                                />
                             )}
                             {images.length > 1 && (
                                 <>
@@ -388,6 +506,22 @@ function ProductDetails() {
                                 </>
                             )}
                         </div>
+                        {magnifierVisible && (
+                            <div className="product-detail-magnifier-panel" aria-hidden="true">
+                                <img
+                                    key={magnifier.imageId}
+                                    src={magnifier.imageUrl}
+                                    alt=""
+                                    draggable="false"
+                                    style={{
+                                        width: magnifier.panelImage.width,
+                                        height: magnifier.panelImage.height,
+                                        left: magnifier.panelImage.left,
+                                        top: magnifier.panelImage.top,
+                                    }}
+                                />
+                            </div>
+                        )}
                         {images.length > 1 && (
                             <div className="product-detail-thumbnails" aria-label="Product image thumbnails">
                                 {images.map((image, index) => {
@@ -413,57 +547,33 @@ function ProductDetails() {
                         )}
                     </div>
 
-                    <div className="product-detail-information">
+                    <div className={`product-detail-information${magnifierVisible ? " is-magnifier-active" : ""}`}>
                         {product.category?.name && <p className="product-detail-category">{product.category.name}</p>}
                         <h1>{product.name}</h1>
                         <p className="product-detail-price">{formatPrice(product.price)}</p>
-                        <p className={`product-detail-availability ${product.availability === "out_of_stock" ? "unavailable" : ""}`}>
-                            {product.availability === "out_of_stock" ? "Currently unavailable" : "In stock"}
+                        <p className={`product-detail-availability ${product.availability === "out_of_stock" ? "unavailable" : getLowStockWarning(product.stock_quantity) ? "low-stock" : ""}`}>
+                            {product.availability === "out_of_stock"
+                                ? "Currently unavailable"
+                                : getCustomerStockMessage(product.stock_quantity)}
                         </p>
                         <button
                             className="product-detail-add-button"
                             type="button"
                             onClick={handleAddToCart}
-                            disabled={product.availability !== "in_stock" || addPending || mutating || (customerSession && (wishlistLoading || wishlistMutating)) || wishlistRemovalFailure?.itemId === savedItem?.id}
+                            disabled={authLoading || product.availability !== "in_stock" || addPending || mutating}
                             aria-label={`Add ${product.name} to cart`}
                         >
                             {addPending ? "Adding…" : product.availability === "in_stock" ? "Add to cart" : "Out of stock"}
                         </button>
-                        {addMessage && <p className="product-detail-cart-feedback" role="status">{addMessage}</p>}
-                        {addError && <p className="product-detail-cart-error" role="alert">{addError}</p>}
-                        {wishlistRemovalFailure && wishlistRemovalFailure.itemId === savedItem?.id && (
-                            <div className="product-detail-wishlist-error" role="alert">
-                                <p>{wishlistRemovalFailure.message}</p>
-                                <button
-                                    className="product-detail-wishlist-retry"
-                                    type="button"
-                                    onClick={handleRetryWishlistRemoval}
-                                    disabled={wishlistRemovalPending || wishlistMutating}
-                                >
-                                    {wishlistRemovalPending ? "Removing…" : "Retry wishlist removal"}
-                                </button>
-                            </div>
-                        )}
                         {(!isAuthenticated || user?.role === "customer") && (
-                            <button
+                            <WishlistIconButton
                                 className="product-detail-wishlist-button"
-                                type="button"
+                                isSaved={Boolean(savedItem)}
                                 onClick={handleWishlistToggle}
                                 disabled={authLoading || wishlistLoading || wishlistMutating || wishlistPending || addPending || mutating}
-                                aria-label={savedItem ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
-                                aria-pressed={Boolean(savedItem)}
-                                aria-busy={wishlistPending}
-                            >
-                                <Heart aria-hidden="true" fill={savedItem ? "currentColor" : "none"} />
-                                {authLoading || (customerSession && wishlistLoading)
-                                    ? "Loading wishlist…"
-                                    : wishlistPending
-                                        ? (savedItem ? "Removing…" : "Saving…")
-                                        : savedItem ? "Saved" : "Save to wishlist"}
-                            </button>
+                                busy={wishlistPending}
+                            />
                         )}
-                        {wishlistMessage && <p className="product-detail-wishlist-feedback" role="status">{wishlistMessage}</p>}
-                        {wishlistError && <p className="product-detail-wishlist-error" role="alert">{wishlistError}</p>}
                         {product.description && <p className="product-detail-description">{product.description}</p>}
                     </div>
                 </section>
@@ -473,7 +583,7 @@ function ProductDetails() {
                     {relatedProducts.length ? (
                         <div className="product-detail-related-grid">
                             {relatedProducts.map((relatedProduct) => (
-                                <RelatedProductCard key={relatedProduct.id} product={relatedProduct} />
+                                <RelatedProductCard key={relatedProduct.id} product={relatedProduct} returnTo={returnDestination} />
                             ))}
                         </div>
                     ) : <p className="product-detail-no-related">No related products are available right now.</p>}
@@ -483,10 +593,10 @@ function ProductDetails() {
             {zoomOpen && activeImageUrl && !activeImageFailed && (
                 <div
                     className="product-detail-zoom-backdrop"
-                    onMouseDown={(event) => { if (event.target === event.currentTarget) setZoomOpen(false); }}
+                    onClick={(event) => { if (event.target === event.currentTarget) closeImageViewer(); }}
                 >
-                    <section ref={zoomDialogRef} className="product-detail-zoom-dialog" role="dialog" aria-modal="true" aria-label={`Image of ${product.name}`}>
-                        <button ref={zoomCloseRef} className="product-detail-zoom-close" type="button" onClick={() => setZoomOpen(false)} aria-label="Close image zoom">
+                    <section ref={zoomDialogRef} className="product-detail-zoom-dialog" role="dialog" aria-modal="true" aria-label={`Product image viewer: ${product.name}`}>
+                        <button ref={zoomCloseRef} className="product-detail-zoom-close" type="button" onClick={closeImageViewer} aria-label="Close image viewer">
                             <X aria-hidden="true" />
                         </button>
                         {images.length > 1 && (
@@ -494,7 +604,31 @@ function ProductDetails() {
                                 <ChevronLeft aria-hidden="true" />
                             </button>
                         )}
-                        <img src={activeImageUrl} alt={activeImage?.alt_text || product.name} />
+                        <div ref={viewerViewportRef} className="product-detail-zoom-viewport">
+                            <div className={`product-detail-zoom-canvas${viewerZoomed ? " is-zoomed" : ""}`} style={viewerZoomed && viewerZoomLayout ? { width: viewerZoomLayout.width, height: viewerZoomLayout.height } : undefined}>
+                                <button
+                                    className={`product-detail-zoom-image${viewerZoomed ? " is-zoomed" : ""}`}
+                                    type="button"
+                                    style={viewerZoomed && viewerZoomLayout && viewerImageSize
+                                        ? { width: viewerImageSize.width, height: viewerImageSize.height, left: viewerZoomLayout.imageLeft, top: viewerZoomLayout.imageTop }
+                                        : viewerImageSize ? { width: viewerImageSize.width, height: viewerImageSize.height } : undefined}
+                                    onClick={handleViewerImageClick}
+                                    aria-label={viewerZoomed ? "Zoom out on product image" : "Zoom in on product image"}
+                                    aria-pressed={viewerZoomed}
+                                >
+                                    <img
+                                        ref={viewerImageRef}
+                                        src={activeImageUrl}
+                                        alt={activeImage?.alt_text || product.name}
+                                        onLoad={(event) => setViewerNaturalSize({
+                                            width: event.currentTarget.naturalWidth,
+                                            height: event.currentTarget.naturalHeight,
+                                        })}
+                                        onError={() => handleImageError(activeImage.id)}
+                                    />
+                                </button>
+                            </div>
+                        </div>
                         {images.length > 1 && (
                             <button className="product-detail-zoom-arrow next" type="button" onClick={() => moveImage(1)} aria-label="Next image">
                                 <ChevronRight aria-hidden="true" />

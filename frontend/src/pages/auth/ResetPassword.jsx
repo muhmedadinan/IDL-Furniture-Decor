@@ -5,6 +5,7 @@ import { resetPassword } from "../../services/authService";
 import AuthLayout from "../../components/layout/AuthLayout";
 import PasswordField from "../../components/common/PasswordField";
 import Button from "../../components/common/Button";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 import "./PasswordReset.css";
 
@@ -53,10 +54,8 @@ function ResetPassword() {
             setFormData({ new_password: "", confirm_password: "" });
             sessionStorage.removeItem("password_reset_email");
             sessionStorage.removeItem("password_reset_otp_requested_at");
-            navigate("/login", {
-                replace: true,
-                state: { successMessage: response.message || "Password reset successfully. Please log in." },
-            });
+            notifySuccess(response.message || "Password reset successfully. Please log in.", { position: "top-center" });
+            navigate("/login", { replace: true });
         } catch (resetError) {
             const data = resetError.response?.data;
             if (data?.errors) {
@@ -66,7 +65,7 @@ function ResetPassword() {
                 });
                 setErrors(validationErrors);
             } else {
-                setFormError(data?.message || "Password reset failed. Please verify your code and try again.");
+                notifyError(data?.message || "Password reset failed. Please verify your code and try again.", { position: "top-center" });
             }
         } finally {
             setLoading(false);

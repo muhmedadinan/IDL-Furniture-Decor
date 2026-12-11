@@ -47,6 +47,11 @@ def _active_product(product_id):
 def _validate_stock(product, quantity):
     if product.stock_quantity <= 0:
         return 'The selected product is out of stock.'
+    if quantity > product.maximum_quantity_per_customer:
+        return (
+            'This product has a limit of '
+            f'{product.maximum_quantity_per_customer} per customer.'
+        )
     if quantity > MAX_CART_ITEM_QUANTITY:
         return f'Quantity cannot exceed {MAX_CART_ITEM_QUANTITY} per product.'
     if quantity > product.stock_quantity:

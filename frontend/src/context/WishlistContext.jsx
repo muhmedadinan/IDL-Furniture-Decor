@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthContext";
 import { WishlistContext } from "./WishlistContext.js";
 import { getAuthSessionVersion } from "../services/authSession.js";
+import { notifyError, notifySuccess } from "../utils/notifications.js";
 import {
     addWishlistItem as addWishlistItemRequest,
     getWishlist,
@@ -133,6 +134,7 @@ export function WishlistProvider({ children }) {
             if (!response?.success) {
                 throw new Error(response?.message || "The wishlist request was unsuccessful.");
             }
+            notifySuccess(response.message || (itemId === null ? "Added to wishlist." : "Removed from wishlist."));
             if (isCurrentRequest()) {
                 setItemsState((current) => {
                     if (current.sessionKey !== mutationSessionKey) return current;
@@ -145,10 +147,7 @@ export function WishlistProvider({ children }) {
             return response;
         } catch (requestError) {
             if (isCurrentRequest()) {
-                setErrorState({
-                    sessionKey: mutationSessionKey,
-                    message: getErrorMessage(requestError),
-                });
+                notifyError(getErrorMessage(requestError));
             }
             throw requestError;
         } finally {

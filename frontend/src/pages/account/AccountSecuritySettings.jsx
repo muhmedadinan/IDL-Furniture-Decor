@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Button from "../../components/common/Button";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError } from "../../utils/notifications.js";
 import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import { useAuth } from "../../context/AuthContext";
@@ -59,7 +61,9 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
             setResendSeconds(60);
             setStatusMessage({ type: "success", text: response.message });
         } catch (error) {
-            setStatusMessage({ type: "error", text: getApiError(error, "Could not request an email change.") });
+            if (error.response?.data?.errors) {
+                setStatusMessage({ type: "error", text: getApiError(error, "Could not request an email change.") });
+            } else notifyError(getApiError(error, "Could not request an email change."));
         } finally {
             setEmailLoading(false);
         }
@@ -74,7 +78,7 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
             setResendSeconds(60);
             setStatusMessage({ type: "success", text: response.message });
         } catch (error) {
-            setStatusMessage({ type: "error", text: getApiError(error, "Could not send another verification code.") });
+            notifyError(getApiError(error, "Could not send another verification code."));
         } finally {
             setEmailLoading(false);
         }
@@ -101,7 +105,9 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
             setStatusMessage({ type: "success", text: response.message || "Email address updated successfully." });
         } catch (error) {
             emailVerificationInProgress.current = false;
-            setStatusMessage({ type: "error", text: getApiError(error, "Email verification failed. Request a new code and try again.") });
+            if (error.response?.data?.errors) {
+                setStatusMessage({ type: "error", text: getApiError(error, "Email verification failed. Request a new code and try again.") });
+            } else notifyError(getApiError(error, "Email verification failed. Request a new code and try again."));
         } finally {
             setVerifyingEmail(false);
         }
@@ -128,7 +134,9 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
             setStatusMessage({ type: "success", text: response.message || "Password changed successfully." });
         } catch (error) {
             passwordChangeInProgress.current = false;
-            setStatusMessage({ type: "error", text: getApiError(error, "Could not change your password.") });
+            if (error.response?.data?.errors) {
+                setStatusMessage({ type: "error", text: getApiError(error, "Could not change your password.") });
+            } else notifyError(getApiError(error, "Could not change your password."));
         } finally {
             setPasswordLoading(false);
             passwordChangeInProgress.current = false;
@@ -146,10 +154,12 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
             </div>
 
             {statusMessage && (
-                <p className={statusMessage.type === "error" ? "account-alert" : "account-success"}
-                    role={statusMessage.type === "error" ? "alert" : "status"}>
-                    {statusMessage.text}
-                </p>
+                <FeedbackMessage
+                    type={statusMessage.type}
+                    message={statusMessage.text}
+                    className={statusMessage.type === "error" ? "account-alert" : "account-success"}
+                    onDismiss={statusMessage.type === "success" ? () => setStatusMessage(null) : undefined}
+                />
             )}
 
             <div className="account-security-grid">

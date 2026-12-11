@@ -19,7 +19,7 @@ class CartProductSerializer(serializers.ModelSerializer):
         model = Product
         fields = (
             'id', 'name', 'slug', 'description', 'price', 'category',
-            'availability', 'images',
+            'availability', 'maximum_quantity_per_customer', 'images',
         )
 
     def get_availability(self, obj):

@@ -11,6 +11,8 @@ import {
     X,
 } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import ProductImageCropDialog from "../../components/admin/ProductImageCropDialog";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
 import { getAdminCategories } from "../../services/adminCategoryService";
 import {
     deleteAdminProductImage,
@@ -20,6 +22,7 @@ import {
     updateAdminProductImage,
     uploadAdminProductImages,
 } from "../../services/adminProductService";
+import { isValidProductQuantityLimit, MAX_CART_ITEM_QUANTITY } from "../../utils/productQuantityLimit.js";
 import "./AdminProductEdit.css";
 
 const MAX_PRODUCT_IMAGES = 8;
@@ -58,10 +61,12 @@ function getApiError(error, fallback) {
 function getFieldErrors(errors) {
     if (!errors || typeof errors !== "object") return {};
     return Object.fromEntries(
-        ["name", "description", "price", "category", "stock_quantity", "is_published"]
+        ["name", "description", "price", "category", "stock_quantity", "maximum_quantity_per_customer", "is_published"]
             .filter((field) => errors[field])
             .map((field) => [
-                field === "stock_quantity" ? "stockQuantity" : field === "is_published" ? "isPublished" : field,
+                field === "stock_quantity" ? "stockQuantity"
+                    : field === "maximum_quantity_per_customer" ? "maxQuantityPerCustomer"
+                        : field === "is_published" ? "isPublished" : field,
                 firstMessage(errors[field]),
             ]),
     );
@@ -74,6 +79,7 @@ function getFormFromProduct(product) {
         price: String(product.price ?? ""),
         category: String(product.category?.id ?? ""),
         stockQuantity: String(product.stock_quantity ?? 0),
+        maxQuantityPerCustomer: String(product.maximum_quantity_per_customer ?? MAX_CART_ITEM_QUANTITY),
         isPublished: product.is_published ? "true" : "false",
     };
 }
@@ -101,6 +107,9 @@ function getProductPatch(form, original) {
     if (form.price.trim() !== originalForm.price) patch.price = form.price.trim();
     if (form.category !== originalForm.category) patch.category = Number(form.category);
     if (form.stockQuantity !== originalForm.stockQuantity) patch.stock_quantity = Number(form.stockQuantity);
+    if (form.maxQuantityPerCustomer !== originalForm.maxQuantityPerCustomer) {
+        patch.maximum_quantity_per_customer = Number(form.maxQuantityPerCustomer);
+    }
     if (form.isPublished !== originalForm.isPublished) patch.is_published = form.isPublished === "true";
 
     return patch;
@@ -112,6 +121,7 @@ function validateProductForm(form, categories, original) {
     const description = form.description.trim();
     const price = form.price.trim();
     const stock = form.stockQuantity.trim();
+    const maxQuantity = form.maxQuantityPerCustomer.trim();
     const currentCategoryId = String(original?.category?.id ?? "");
     const retainsInactiveCategory = form.category === currentCategoryId
         && original?.category?.is_active === false;
@@ -137,6 +147,10 @@ function validateProductForm(form, categories, original) {
 
     if (!/^\d+$/.test(stock) || !Number.isSafeInteger(Number(stock)) || Number(stock) > MAX_STOCK_QUANTITY) {
         errors.stockQuantity = "Enter a whole stock quantity of zero or more.";
+    }
+
+    if (!isValidProductQuantityLimit(maxQuantity)) {
+        errors.maxQuantityPerCustomer = `Enter a whole number from 1 to ${MAX_CART_ITEM_QUANTITY}.`;
     }
 
     return errors;
@@ -282,12 +296,13 @@ export default function AdminProductEdit() {
     const [loadError, setLoadError] = useState("");
     const [loadedProductId, setLoadedProductId] = useState(null);
     const [originalProduct, setOriginalProduct] = useState(null);
-    const [form, setForm] = useState({ name: "", description: "", price: "", category: "", stockQuantity: "0", isPublished: "false" });
+    const [form, setForm] = useState({ name: "", description: "", price: "", category: "", stockQuantity: "0", maxQuantityPerCustomer: String(MAX_CART_ITEM_QUANTITY), isPublished: "false" });
     const [categories, setCategories] = useState([]);
     const [images, setImages] = useState([]);
     const [imageRefreshError, setImageRefreshError] = useState("");
     const [imageRefreshing, setImageRefreshing] = useState(false);
     const [pendingImages, setPendingImages] = useState([]);
+    const [cropQueue, setCropQueue] = useState([]);
     const [imageSelectionError, setImageSelectionError] = useState("");
     const [imageErrors, setImageErrors] = useState({});
     const [uploadError, setUploadError] = useState("");
@@ -647,66 +662,77 @@ export default function AdminProductEdit() {
 
         const remainingSlots = MAX_PRODUCT_IMAGES - images.length - pendingImages.length;
         if (remainingSlots <= 0) {
-            setImageSelectionError(`A product cannot have more than ${MAX_PRODUCT_IMAGES} images.`);
+            setImageSelectionError("A product cannot have more than " + MAX_PRODUCT_IMAGES + " images.");
             return;
         }
 
         setValidatingImages(true);
         setImageSelectionError("");
-        const accepted = [];
+        const cropCandidates = [];
         const errors = [];
-        const fingerprints = new Set(pendingImages.map((image) => (
-            `${image.file.name.toLowerCase()}|${image.file.size}|${image.file.lastModified}`
+        const fingerprints = new Set(pendingImages.map((image) => image.sourceFingerprint || (
+            image.file.name.toLowerCase() + "|" + image.file.size + "|" + image.file.lastModified
         )));
 
         for (const file of files) {
-            const fingerprint = `${file.name.toLowerCase()}|${file.size}|${file.lastModified}`;
+            const fingerprint = file.name.toLowerCase() + "|" + file.size + "|" + file.lastModified;
             if (fingerprints.has(fingerprint)) {
-                errors.push(`${file.name}: This file is already selected.`);
+                errors.push(file.name + ": This file is already selected.");
                 continue;
             }
             fingerprints.add(fingerprint);
             if (!validateImageType(file)) {
-                errors.push(`${file.name}: Choose a JPEG, PNG, or WEBP image.`);
+                errors.push(file.name + ": Choose a JPEG, PNG, or WEBP image.");
                 continue;
             }
-            if (file.size > MAX_IMAGE_SIZE) {
-                errors.push(`${file.name}: Image size must not exceed 5 MiB.`);
-                continue;
-            }
-            if (pendingImages.length + accepted.length >= remainingSlots) {
-                errors.push(`Only ${remainingSlots} image slot${remainingSlots === 1 ? "" : "s"} remain for this product.`);
+            if (pendingImages.length + cropCandidates.length >= remainingSlots) {
+                errors.push("Only " + remainingSlots + " image slots remain for this product.");
                 break;
             }
 
             try {
                 const { width, height } = await readImageDimensions(file);
                 if (width < MIN_IMAGE_DIMENSION || height < MIN_IMAGE_DIMENSION) {
-                    errors.push(`${file.name}: Dimensions must be at least 100 × 100 pixels.`);
+                    errors.push(file.name + ": Dimensions must be at least 100 × 100 pixels; source images are not enlarged.");
                     continue;
                 }
-                if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
-                    errors.push(`${file.name}: Dimensions cannot exceed 4000 × 4000 pixels.`);
-                    continue;
-                }
-
-                accepted.push({
-                    id: `pending-image-${Date.now()}-${nextPendingImageIdRef.current++}`,
+                cropCandidates.push({
+                    id: "crop-" + Date.now() + "-" + nextPendingImageIdRef.current++,
                     file,
-                    previewUrl: URL.createObjectURL(file),
-                    altText: "",
-                    sortOrder: String(images.length + pendingImages.length + accepted.length),
-                    isPrimary: pendingImages.length + accepted.length === 0,
                 });
             } catch {
-                errors.push(`${file.name}: This file is not a readable image.`);
+                errors.push(file.name + ": This file is not a readable image.");
             }
         }
 
-        if (accepted.length) setPendingImages((current) => [...current, ...accepted]);
+        if (cropCandidates.length) setCropQueue(cropCandidates);
         setImageSelectionError(errors.join(" "));
         setValidatingImages(false);
     };
+
+    const handleCropApplied = async (croppedFile) => {
+        if (croppedFile.size > MAX_IMAGE_SIZE) {
+            throw new Error("The cropped image exceeds the 5 MiB upload limit. Choose a smaller crop area.");
+        }
+        const { width, height } = await readImageDimensions(croppedFile);
+        if (width < MIN_IMAGE_DIMENSION || height < MIN_IMAGE_DIMENSION
+            || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
+            throw new Error("The cropped result must be between 100 × 100 and 4000 × 4000 pixels.");
+        }
+        const nextImage = {
+            id: "pending-image-" + Date.now() + "-" + nextPendingImageIdRef.current++,
+            file: croppedFile,
+            sourceFingerprint: cropQueue[0].file.name.toLowerCase() + "|" + cropQueue[0].file.size + "|" + cropQueue[0].file.lastModified,
+            previewUrl: URL.createObjectURL(croppedFile),
+            altText: "",
+            sortOrder: String(images.length + pendingImages.length),
+            isPrimary: pendingImages.length === 0 && !images.some((image) => image.isPrimary),
+        };
+        setPendingImages((current) => [...current, nextImage]);
+        setCropQueue((current) => current.slice(1));
+    };
+
+    const skipCurrentCrop = () => setCropQueue((current) => current.slice(1));
 
     const makeUploadAttempt = (selected) => {
         const baseHadPrimary = images.some((image) => image.isPrimary);
@@ -777,7 +803,7 @@ export default function AdminProductEdit() {
     };
 
     const handleUploadPendingImages = async () => {
-        if (uploadLockRef.current || !pendingImages.length || uploadAttempt || validatingImages) return;
+        if (uploadLockRef.current || !pendingImages.length || uploadAttempt || validatingImages || cropQueue.length) return;
         if (images.length + pendingImages.length > MAX_PRODUCT_IMAGES) {
             setImageSelectionError(`A product cannot have more than ${MAX_PRODUCT_IMAGES} images.`);
             return;
@@ -981,8 +1007,8 @@ export default function AdminProductEdit() {
                 </span>
             </div>
 
-            {productNotice && <div className="admin-product-edit-notice" role="status">{productNotice}</div>}
-            {notice && <div className="admin-product-edit-notice" role="status">{notice}</div>}
+            <FeedbackMessage as="div" type="success" message={productNotice} className="admin-product-edit-notice" onDismiss={() => setProductNotice("")} />
+            <FeedbackMessage as="div" type="success" message={notice} className="admin-product-edit-notice" onDismiss={() => setNotice("")} />
             {productError && <div className="admin-product-edit-error" role="alert">{productError}</div>}
             {imageOperationError && <div className="admin-product-edit-error" role="alert">{imageOperationError}</div>}
             {imageRefreshError && (
@@ -1092,6 +1118,24 @@ export default function AdminProductEdit() {
                         </div>
 
                         <div className="admin-product-edit-field">
+                            <label htmlFor="admin-product-edit-max-quantity">Maximum Quantity Per Customer</label>
+                            <input
+                                id="admin-product-edit-max-quantity"
+                                name="maxQuantityPerCustomer"
+                                type="number"
+                                min="1"
+                                max={MAX_CART_ITEM_QUANTITY}
+                                step="1"
+                                value={form.maxQuantityPerCustomer}
+                                onChange={updateProductField}
+                                disabled={savingProduct}
+                                aria-invalid={Boolean(fieldErrors.maxQuantityPerCustomer)}
+                                aria-describedby={fieldErrors.maxQuantityPerCustomer ? "admin-product-edit-max-quantity-error" : undefined}
+                            />
+                            {fieldErrors.maxQuantityPerCustomer && <span className="admin-product-edit-field-error" id="admin-product-edit-max-quantity-error">{fieldErrors.maxQuantityPerCustomer}</span>}
+                        </div>
+
+                        <div className="admin-product-edit-field">
                             <label htmlFor="admin-product-edit-publication">Publication status</label>
                             <select
                                 id="admin-product-edit-publication"
@@ -1133,7 +1177,7 @@ export default function AdminProductEdit() {
                         <button type="button" onClick={refreshImageList} disabled={imageRefreshing}>Retry image refresh</button>
                     </div>
                 )}
-                {notice && <div className="admin-product-edit-notice" role="status">{notice}</div>}
+                <FeedbackMessage as="div" type="success" message={notice} className="admin-product-edit-notice" onDismiss={() => setNotice("")} />
 
                 {images.length === 0 ? (
                     <div className="admin-product-edit-empty-images">No product images are currently attached.</div>
@@ -1242,7 +1286,7 @@ export default function AdminProductEdit() {
                                 accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                                 multiple
                                 onChange={handleNewImageSelection}
-                                disabled={Boolean(uploadAttempt) || uploading || validatingImages || totalImageCount >= MAX_PRODUCT_IMAGES}
+                                disabled={Boolean(uploadAttempt) || uploading || validatingImages || cropQueue.length > 0 || totalImageCount >= MAX_PRODUCT_IMAGES}
                                 aria-label="Select new product images"
                             />
                         </label>
@@ -1327,7 +1371,7 @@ export default function AdminProductEdit() {
                             type="button"
                             className="admin-product-edit-upload-button"
                             onClick={handleUploadPendingImages}
-                            disabled={uploading || validatingImages || totalImageCount > MAX_PRODUCT_IMAGES || !pendingImagesValidForButton}
+                            disabled={uploading || validatingImages || cropQueue.length > 0 || totalImageCount > MAX_PRODUCT_IMAGES || !pendingImagesValidForButton}
                         >
                             {uploading ? <LoaderCircle size={15} className="is-spinning" aria-hidden="true" /> : <Upload size={15} aria-hidden="true" />}
                             {uploading ? "Uploading images…" : `Upload ${pendingImages.length} image${pendingImages.length === 1 ? "" : "s"}`}
@@ -1346,6 +1390,14 @@ export default function AdminProductEdit() {
                 onCancel={cancelConfirmation}
                 onConfirm={confirmAction}
             />
+            {cropQueue.length > 0 && (
+                <ProductImageCropDialog
+                    key={cropQueue[0].id}
+                    file={cropQueue[0].file}
+                    onApply={handleCropApplied}
+                    onCancel={skipCurrentCrop}
+                />
+            )}
         </section>
     );
 }

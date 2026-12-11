@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils.text import slugify
 from rest_framework import serializers
 
-from .constants import MAX_PRODUCT_IMAGES
+from .constants import MAX_CART_ITEM_QUANTITY, MAX_PRODUCT_IMAGES
 from .image_processing import validate_product_image
 from .models import Category, Product, ProductImage
 
@@ -88,12 +88,18 @@ class ProductSerializer(serializers.ModelSerializer):
         queryset=Category.objects.filter(is_active=True, is_deleted=False),
         error_messages={'does_not_exist': 'Select an active, non-deleted category.'},
     )
+    maximum_quantity_per_customer = serializers.IntegerField(
+        min_value=1,
+        max_value=MAX_CART_ITEM_QUANTITY,
+        required=False,
+    )
 
     class Meta:
         model = Product
         fields = (
             'id', 'name', 'slug', 'description', 'price', 'category',
-            'stock_quantity', 'is_published', 'created_at', 'updated_at',
+            'stock_quantity', 'maximum_quantity_per_customer', 'is_published',
+            'created_at', 'updated_at',
         )
         read_only_fields = ('id', 'slug', 'created_at', 'updated_at')
         extra_kwargs = {
@@ -235,7 +241,8 @@ class AdminProductListSerializer(serializers.ModelSerializer):
         model = Product
         fields = (
             'id', 'name', 'slug', 'description', 'price', 'category',
-            'stock_quantity', 'is_published', 'images', 'created_at', 'updated_at',
+            'stock_quantity', 'maximum_quantity_per_customer', 'is_published',
+            'images', 'created_at', 'updated_at',
         )
 
 
@@ -319,7 +326,7 @@ class CustomerProductListSerializer(serializers.ModelSerializer):
         model = Product
         fields = (
             'id', 'name', 'slug', 'description', 'price', 'category',
-            'availability', 'images', 'created_at',
+            'stock_quantity', 'availability', 'images', 'created_at',
         )
 
     def get_availability(self, obj):

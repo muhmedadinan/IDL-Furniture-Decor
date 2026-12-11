@@ -5,6 +5,7 @@ import { requestPasswordReset, verifyPasswordResetOTP } from "../../services/aut
 import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import Button from "../../components/common/Button";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 import "./PasswordReset.css";
 
@@ -25,7 +26,6 @@ function VerifyResetOTP() {
     const navigate = useNavigate();
     const [otp, setOtp] = useState("");
     const [error, setError] = useState("");
-    const [notice, setNotice] = useState(location.state?.message || "");
     const [loading, setLoading] = useState(false);
     const [resending, setResending] = useState(false);
     const [secondsLeft, setSecondsLeft] = useState(getInitialSecondsLeft);
@@ -38,10 +38,13 @@ function VerifyResetOTP() {
         return () => window.clearInterval(timer);
     }, [secondsLeft]);
 
+    useEffect(() => {
+        if (location.state?.message) notifySuccess(location.state.message, { position: "top-center" });
+    }, [location.state?.message]);
+
     const handleSubmit = async (event) => {
         event.preventDefault();
         setError("");
-        setNotice("");
 
         if (!/^\d{6}$/.test(otp)) {
             setError("Enter the 6-digit code from your email.");
@@ -52,10 +55,11 @@ function VerifyResetOTP() {
         try {
             const response = await verifyPasswordResetOTP({ email, otp });
             if (!response.reset_token) {
-                setError("OTP verification did not return a reset authorization. Request a new code.");
+                notifyError("OTP verification did not return a reset authorization. Request a new code.", { position: "top-center" });
                 return;
             }
 
+            notifySuccess(response.message || "Reset code verified.", { position: "top-center" });
             sessionStorage.removeItem("password_reset_email");
             sessionStorage.removeItem("password_reset_otp_requested_at");
             navigate("/reset-password", {
@@ -65,11 +69,8 @@ function VerifyResetOTP() {
         } catch (verificationError) {
             const data = verificationError.response?.data;
             const otpError = data?.errors?.otp;
-            setError(
-                (Array.isArray(otpError) ? otpError[0] : otpError) ||
-                data?.message ||
-                "OTP verification failed. Please try again."
-            );
+            if (otpError) setError(Array.isArray(otpError) ? otpError[0] : otpError);
+            else notifyError(data?.message || "OTP verification failed. Please try again.", { position: "top-center" });
         } finally {
             setLoading(false);
         }
@@ -77,17 +78,16 @@ function VerifyResetOTP() {
 
     const handleResend = async () => {
         setError("");
-        setNotice("");
         setResending(true);
         try {
             const response = await requestPasswordReset(email);
             sessionStorage.setItem("password_reset_otp_requested_at", String(Date.now()));
             setSecondsLeft(RESEND_COOLDOWN_SECONDS);
             setOtp("");
-            setNotice(response.message || "If an eligible account exists, a new code has been sent.");
+            notifySuccess(response.message || "If an eligible account exists, a new code has been sent.", { position: "top-center" });
         } catch (resendError) {
             const data = resendError.response?.data;
-            setError(data?.message || "Could not request a new code. Please try again later.");
+            notifyError(data?.message || "Could not request a new code. Please try again later.", { position: "top-center" });
         } finally {
             setResending(false);
         }
@@ -105,7 +105,6 @@ function VerifyResetOTP() {
                 </div>
             ) : (
                 <form onSubmit={handleSubmit} noValidate>
-                    {notice && <p className="form-success" role="status">{notice}</p>}
                     {error && <p className="form-error" role="alert">{error}</p>}
                     <InputField
                         label="Verification Code"

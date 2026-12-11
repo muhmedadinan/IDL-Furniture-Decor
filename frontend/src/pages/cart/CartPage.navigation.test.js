@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import React from "react";
+import { renderToString } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { createServer } from "vite";
+
+let vite;
+let CartPage;
+let AuthContext;
+let CartContext;
+
+before(async () => {
+    vite = await createServer({
+        configFile: "vite.config.js",
+        server: { middlewareMode: true, hmr: false },
+        appType: "custom",
+    });
+    [
+        { default: CartPage },
+        { AuthContext },
+        { CartContext },
+    ] = await Promise.all([
+        vite.ssrLoadModule("/src/pages/cart/CartPage.jsx"),
+        vite.ssrLoadModule("/src/context/AuthContext.jsx"),
+        vite.ssrLoadModule("/src/context/CartContext.js"),
+    ]);
+});
+
+after(async () => {
+    await vite?.close();
+});
+
+function renderCart(product, { quantity = 1, error = "" } = {}) {
+    return renderToString(React.createElement(MemoryRouter, null,
+        React.createElement(AuthContext.Provider, {
+            value: { isAuthenticated: true, user: { id: 9, role: "customer" }, logout() {} },
+        },
+        React.createElement(CartContext.Provider, {
+            value: {
+                cart: {
+                    id: 4,
+                    items: [{
+                        id: 12,
+                        product,
+                        unit_price: "125.00",
+                        quantity,
+                        item_subtotal: `${125 * quantity}.00`,
+                    }],
+                    total: "125.00",
+                },
+                itemCount: 1,
+                loading: false,
+                mutating: false,
+                error,
+                notice: "",
+                refreshCart() {},
+                updateItemQuantity() {},
+                removeItem() {},
+                clearItems() {},
+                clearError() {},
+                dismissNotice() {},
+            },
+        }, React.createElement(CartPage)))));
+}
+
+test("cart image and product name link to details using the cart product slug", () => {
+    const markup = renderCart({
+        id: 42,
+        slug: "wooden-chair",
+        name: "Wooden Chair",
+        availability: "in_stock",
+        images: [{ id: 3, image: "https://images.example/chair.jpg", is_primary: true }],
+    });
+
+    assert.equal((markup.match(/href="\/product\/wooden-chair"/g) || []).length, 2);
+    assert.match(markup, /aria-label="View Wooden Chair details"/);
+    assert.match(markup, />Wooden Chair</);
+});
+
+test("cart item without a usable product slug does not create a broken product link", () => {
+    const markup = renderCart({
+        id: 42,
+        name: "Product unavailable",
+        availability: "out_of_stock",
+        images: [],
+    });
+
+    assert.doesNotMatch(markup, /href="\/product\//);
+    assert.match(markup, /Product unavailable/);
+    assert.match(markup, /Currently out of stock/);
+});
+
+test("cart shows the configured limit and disables increases at the limit", () => {
+    const markup = renderCart({
+        id: 42,
+        slug: "wooden-chair",
+        name: "Wooden Chair",
+        availability: "in_stock",
+        maximum_quantity_per_customer: 3,
+        images: [],
+    }, { quantity: 3 });
+
+    assert.match(markup, /This product has a limit of <!-- -->3<!-- --> per customer\./);
+    assert.match(markup, /aria-label="Increase Wooden Chair quantity" disabled/);
+    assert.match(markup, /aria-label="Decrease Wooden Chair quantity"/);
+});
+
+test("cart explains when an existing quantity is above a newly lowered limit", () => {
+    const markup = renderCart({
+        id: 42,
+        name: "Wooden Chair",
+        availability: "in_stock",
+        maximum_quantity_per_customer: 3,
+        images: [],
+    }, { quantity: 5 });
+
+    assert.match(markup, /Your current quantity is above this limit\. Reduce it to 3 or remove this item\./);
+    assert.match(markup, /aria-label="Decrease Wooden Chair quantity"/);
+    assert.match(markup, /aria-label="Increase Wooden Chair quantity" disabled/);
+});
+
+test("cart displays a backend product quantity limit error accessibly", () => {
+    const markup = renderCart({
+        id: 42,
+        name: "Wooden Chair",
+        availability: "in_stock",
+        maximum_quantity_per_customer: 3,
+        images: [],
+    }, { error: "This product has a limit of 3 per customer." });
+
+    assert.match(markup, /role="alert"/);
+    assert.match(markup, /This product has a limit of 3 per customer\./);
+});

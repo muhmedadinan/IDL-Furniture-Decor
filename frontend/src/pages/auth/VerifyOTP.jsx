@@ -5,6 +5,7 @@ import api from "../../services/api";
 import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import Button from "../../components/common/Button";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 import "./VerifyOTP.css";
 
@@ -15,7 +16,6 @@ function VerifyOTP() {
 
     const [otp, setOtp] = useState("");
     const [error, setError] = useState("");
-    const [success, setSuccess] = useState("");
     const [loading, setLoading] = useState(false);
     const verificationInProgress = useRef(false);
 
@@ -24,7 +24,6 @@ function VerifyOTP() {
         if (verificationInProgress.current) return;
 
         setError("");
-        setSuccess("");
 
         if (!/^\d{6}$/.test(otp)) {
             setError("Please enter a valid 6-digit OTP.");
@@ -45,14 +44,15 @@ function VerifyOTP() {
 
             if (!response.data?.success) {
                 verificationInProgress.current = false;
-                setError(response.data?.message || "OTP verification failed. Please try again.");
+                notifyError(response.data?.message || "OTP verification failed. Please try again.", { position: "top-center" });
                 return;
             }
 
             setError("");
-            setSuccess(
+            notifySuccess(
                 response.data.message ||
-                "Your account has been verified successfully."
+                "Your account has been verified successfully.",
+                { position: "top-center" },
             );
 
             sessionStorage.removeItem("registration_email");
@@ -63,11 +63,11 @@ function VerifyOTP() {
 
         } catch (error) {
             verificationInProgress.current = false;
-            setSuccess("");
-            setError(
+            notifyError(
                 error.response?.data?.message ||
                 error.response?.data?.errors?.otp?.[0] ||
-                "OTP verification failed. Please try again."
+                "OTP verification failed. Please try again.",
+                { position: "top-center" },
             );
         } finally {
             setLoading(false);
@@ -82,18 +82,14 @@ function VerifyOTP() {
             <form onSubmit={handleSubmit}>
 
                 {!email && (
-                    <p className="form-error">
+                    <p className="form-error" role="alert">
                         Registration email not found.
                         Please register again.
                     </p>
                 )}
 
                 {error && (
-                    <p className="form-error">{error}</p>
-                )}
-
-                {success && (
-                    <p className="form-success">{success}</p>
+                    <p className="form-error" role="alert">{error}</p>
                 )}
 
                 <InputField

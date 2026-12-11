@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
     ChevronLeft,
     ChevronRight,
-    Heart,
     ImageOff,
     RotateCcw,
     Search,
@@ -12,13 +11,16 @@ import {
 } from "lucide-react";
 
 import MainLayout from "../../components/layout/MainLayout";
+import WishlistIconButton from "../../components/common/WishlistIconButton";
 import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext.js";
 import { useWishlist } from "../../context/WishlistContext.js";
 import { getCustomerCategories } from "../../services/customerCategoryService";
 import { getCustomerProducts } from "../../services/customerProductService";
-import { getAuthSessionVersion } from "../../services/authSession.js";
-import { addToCartAndSyncWishlist } from "../../utils/cartWishlistSync.js";
+import { addAvailableProductToCart } from "../../utils/cartWishlistSync.js";
+import { getProductDetailsNavigationState } from "../../utils/productNavigation.js";
+import { toggleWishlistItem } from "../../utils/wishlistToggle.js";
+import { getLowStockWarning } from "../../utils/customerStockMessage.js";
 
 import "./ProductListing.css";
 
@@ -62,14 +64,6 @@ const getErrorMessage = (error) => {
     return fieldMessages || data?.message || data?.detail || error.message || "Products could not be loaded.";
 };
 
-const getWishlistErrorMessage = (error) => {
-    const data = error.response?.data;
-    const fieldMessages = data?.errors
-        ? Object.values(data.errors).flat().filter(Boolean).join(" ")
-        : "";
-    return fieldMessages || data?.message || data?.detail || error.message || "Could not update your wishlist.";
-};
-
 const validatePriceRange = (minimum, maximum) => {
     const errors = {};
     const isValidPrice = (value) => /^(?:\d+|\d*\.\d{1,2})$/.test(value);
@@ -100,16 +94,9 @@ function ProductCard({ product, failedImages, onImageError }) {
         removeItem: removeWishlistItem,
     } = useWishlist();
     const [addPending, setAddPending] = useState(false);
-    const [addMessage, setAddMessage] = useState("");
-    const [addError, setAddError] = useState("");
     const addPendingRef = useRef(false);
     const [wishlistPending, setWishlistPending] = useState(false);
-    const [wishlistMessage, setWishlistMessage] = useState("");
-    const [wishlistError, setWishlistError] = useState("");
     const wishlistPendingRef = useRef(false);
-    const [wishlistRemovalFailure, setWishlistRemovalFailure] = useState(null);
-    const [wishlistRemovalPending, setWishlistRemovalPending] = useState(false);
-    const wishlistRemovalPendingRef = useRef(false);
     const savedItem = wishlistItems.find((item) => item.product_id === product.id);
     const customerSession = isAuthenticated && user?.role === "customer";
     const canShowWishlistAction = !isAuthenticated || user?.role === "customer";
@@ -118,85 +105,40 @@ function ProductCard({ product, failedImages, onImageError }) {
     const imageUrl = getImageUrl(image?.image);
     const imageKey = `${product.id}:${imageUrl}`;
     const showImage = imageUrl && !failedImages.has(imageKey);
+    const lowStockWarning = getLowStockWarning(product.stock_quantity);
 
     const handleAddToCart = async (event) => {
         event.preventDefault();
         event.stopPropagation();
 
-        if (!isAuthenticated || user?.role !== "customer") {
-            navigate("/login");
+        if (authLoading) return;
+        if (isAuthenticated && user?.role === "admin") {
+            navigate("/admin/dashboard");
+            return;
+        }
+        if (!customerSession) {
+            navigate("/login", { state: { from: location } });
             return;
         }
         if (
             addPendingRef.current
             || mutating
             || product.availability !== "in_stock"
-            || (customerSession && wishlistLoading)
-            || (customerSession && wishlistMutating)
-            || wishlistRemovalFailure?.itemId === savedItem?.id
         ) return;
 
         addPendingRef.current = true;
         setAddPending(true);
-        setAddMessage("");
-        setAddError("");
-        setWishlistMessage("");
-        setWishlistError("");
-        setWishlistRemovalFailure(null);
-        const sessionVersion = getAuthSessionVersion();
         try {
-            const result = await addToCartAndSyncWishlist({
+            await addAvailableProductToCart({
                 productId: product.id,
-                wishlistItemId: customerSession ? savedItem?.id : null,
                 availability: product.availability,
                 addToCart: addItem,
-                removeFromWishlist: removeWishlistItem,
             });
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            setAddMessage(result.wishlistRemoved
-                ? "Added to cart and removed from your wishlist."
-                : result.cartResponse.message || "Added to cart.");
-            if (result.wishlistError) {
-                setWishlistRemovalFailure({
-                    itemId: savedItem.id,
-                    message: getWishlistErrorMessage(result.wishlistError),
-                });
-                setAddMessage("Added to cart, but it could not be removed from your wishlist.");
-            }
-        } catch (error) {
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            const data = error.response?.data;
-            const fieldErrors = data?.errors
-                ? Object.values(data.errors).flat().filter(Boolean).join(" ")
-                : "";
-            setAddError(fieldErrors || data?.message || data?.detail || error.message || "Could not add this item to your cart.");
+        } catch {
+            // CartContext displays operation errors through the shared toast system.
         } finally {
             addPendingRef.current = false;
             setAddPending(false);
-        }
-    };
-
-    const handleRetryWishlistRemoval = async () => {
-        if (!wishlistRemovalFailure || wishlistRemovalPendingRef.current || wishlistMutating) return;
-        wishlistRemovalPendingRef.current = true;
-        setWishlistRemovalPending(true);
-        setWishlistError("");
-        const sessionVersion = getAuthSessionVersion();
-        try {
-            const response = await removeWishlistItem(wishlistRemovalFailure.itemId);
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            if (!response?.success) throw new Error(response?.message || "Wishlist removal was not confirmed.");
-            setWishlistRemovalFailure(null);
-            setWishlistMessage("Removed from your wishlist.");
-        } catch (error) {
-            if (sessionVersion !== getAuthSessionVersion()) return;
-            setWishlistRemovalFailure((current) => current && ({
-                ...current,
-                message: getWishlistErrorMessage(error),
-            }));
-        } finally {
-            wishlistRemovalPendingRef.current = false;
-            setWishlistRemovalPending(false);
         }
     };
 
@@ -217,17 +159,15 @@ function ProductCard({ product, failedImages, onImageError }) {
 
         wishlistPendingRef.current = true;
         setWishlistPending(true);
-        setWishlistMessage("");
-        setWishlistError("");
         try {
-            const response = savedItem
-                ? await removeWishlistItem(savedItem.id)
-                : await addWishlistItem(product.id);
-            if (response) {
-                setWishlistMessage(response.message || (savedItem ? "Removed from wishlist." : "Added to wishlist."));
-            }
-        } catch (error) {
-            setWishlistError(getWishlistErrorMessage(error));
+            await toggleWishlistItem({
+                savedItem,
+                productId: product.id,
+                addItem: addWishlistItem,
+                removeItem: removeWishlistItem,
+            });
+        } catch {
+            // WishlistContext displays operation errors through the shared toast system.
         } finally {
             wishlistPendingRef.current = false;
             setWishlistPending(false);
@@ -239,6 +179,7 @@ function ProductCard({ product, failedImages, onImageError }) {
             <Link
                 className="customer-product-image-link"
                 to={`/product/${encodeURIComponent(product.slug)}`}
+                state={getProductDetailsNavigationState(location)}
                 aria-label={`View ${product.name} details`}
             >
                 <div className="customer-product-image-frame">
@@ -257,13 +198,22 @@ function ProductCard({ product, failedImages, onImageError }) {
                     )}
                 </div>
             </Link>
+            {canShowWishlistAction && (
+                <WishlistIconButton
+                    className="customer-product-wishlist-button"
+                    isSaved={Boolean(savedItem)}
+                    onClick={handleWishlistToggle}
+                    disabled={authLoading || wishlistPending || wishlistMutating || wishlistLoading || addPending || mutating}
+                    busy={wishlistPending}
+                />
+            )}
 
             <div className="customer-product-card-content">
                 {product.category?.name && (
                     <p className="customer-product-category">{product.category.name}</p>
                 )}
                 <h2>
-                    <Link to={`/product/${encodeURIComponent(product.slug)}`}>
+                    <Link to={`/product/${encodeURIComponent(product.slug)}`} state={getProductDetailsNavigationState(location)}>
                         {product.name}
                     </Link>
                 </h2>
@@ -271,53 +221,20 @@ function ProductCard({ product, failedImages, onImageError }) {
                 {product.availability && (
                     <p className="customer-product-availability">
                         {product.availability === "in_stock" ? "In stock" : "Out of stock"}
+                        {product.availability === "in_stock" && lowStockWarning && (
+                            <span className="customer-product-low-stock"> · {lowStockWarning}</span>
+                        )}
                     </p>
-                )}
-                {canShowWishlistAction && (
-                    <button
-                        className="customer-product-wishlist-button"
-                        type="button"
-                        onClick={handleWishlistToggle}
-                        disabled={authLoading || wishlistPending || wishlistMutating || wishlistLoading || addPending || mutating}
-                        aria-label={savedItem ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
-                        aria-pressed={Boolean(savedItem)}
-                        aria-busy={wishlistPending}
-                    >
-                        <Heart aria-hidden="true" fill={savedItem ? "currentColor" : "none"} />
-                        {authLoading || (wishlistLoading && customerSession)
-                            ? "Loading wishlist…"
-                            : wishlistPending
-                                ? (savedItem ? "Removing…" : "Saving…")
-                                : savedItem ? "Saved" : "Save to wishlist"}
-                    </button>
-                )}
-                {wishlistMessage && <p className="customer-product-wishlist-feedback" role="status">{wishlistMessage}</p>}
-                {wishlistError && <p className="customer-product-wishlist-error" role="alert">{wishlistError}</p>}
-                {wishlistRemovalFailure && wishlistRemovalFailure.itemId === savedItem?.id && (
-                    <div className="customer-product-wishlist-error" role="alert">
-                        <p>{wishlistRemovalFailure.message}</p>
-                        <button type="button" onClick={handleRetryWishlistRemoval} disabled={wishlistRemovalPending || wishlistMutating}>
-                            {wishlistRemovalPending ? "Removing…" : "Retry wishlist removal"}
-                        </button>
-                    </div>
                 )}
                 <button
                     className="customer-product-add-button"
                     type="button"
                     onClick={handleAddToCart}
-                    disabled={product.availability !== "in_stock" || addPending || mutating || (customerSession && (wishlistLoading || wishlistMutating)) || wishlistRemovalFailure?.itemId === savedItem?.id}
+                    disabled={authLoading || product.availability !== "in_stock" || addPending || mutating}
                     aria-label={`Add ${product.name} to cart`}
                 >
                     {addPending ? "Adding…" : product.availability === "in_stock" ? "Add to cart" : "Out of stock"}
                 </button>
-                {addMessage && <p className="customer-product-cart-feedback" role="status">{addMessage}</p>}
-                {addError && <p className="customer-product-cart-error" role="alert">{addError}</p>}
-                <Link
-                    className="customer-product-details-link"
-                    to={`/product/${encodeURIComponent(product.slug)}`}
-                >
-                    View details <span aria-hidden="true">→</span>
-                </Link>
             </div>
         </article>
     );
@@ -541,7 +458,7 @@ function ProductListing() {
                                 ))}
                             </select>
                             {categoryError && (
-                                <span className="customer-shop-category-error" role="status">
+                                <span className="customer-shop-category-error" role="alert">
                                     Categories could not be loaded. {categoryError}
                                     <button
                                         type="button"

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Pencil, Plus, Search, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
+import FeedbackMessage from "../../components/common/FeedbackMessage";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
+import { getCategoryStatusChange } from "../../utils/categoryStatus.js";
 import {
     createAdminCategory,
     deleteAdminCategory,
     getAdminCategories,
     getAdminCategory,
+    setAdminCategoryActive,
     updateAdminCategory,
 } from "../../services/adminCategoryService";
 import "./AdminCategories.css";
@@ -38,6 +42,7 @@ export default function AdminCategories() {
     const [categoryDialogMode, setCategoryDialogMode] = useState(null);
     const [editCategoryId, setEditCategoryId] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
+    const [statusTarget, setStatusTarget] = useState(null);
     const [deleteError, setDeleteError] = useState("");
     const [editLoading, setEditLoading] = useState(false);
     const [editLoadError, setEditLoadError] = useState("");
@@ -65,6 +70,7 @@ export default function AdminCategories() {
 
     const isEditing = categoryDialogMode === "edit";
     const isDeleting = categoryDialogMode === "delete";
+    const isChangingStatus = categoryDialogMode === "status";
     const isDialogOpen = categoryDialogMode !== null;
 
     const closeCategoryDialog = () => {
@@ -75,6 +81,7 @@ export default function AdminCategories() {
         setEditLoading(false);
         setEditLoadError("");
         setDeleteTarget(null);
+        setStatusTarget(null);
         setDeleteError("");
         setFieldErrors({});
         setFormError("");
@@ -244,6 +251,37 @@ export default function AdminCategories() {
         setCategoryDialogMode("delete");
     };
 
+    const openStatusDialog = (category) => {
+        setStatusTarget(category);
+        setCategoryDialogMode("status");
+    };
+
+    const handleCategoryStatusChange = async () => {
+        if (!statusTarget || submittingRef.current) return;
+
+        const category = statusTarget;
+        const statusChange = getCategoryStatusChange(category.is_active, category.name);
+        const nextIsActive = statusChange.nextIsActive;
+        submittingRef.current = true;
+        setFormSubmitting(true);
+        try {
+            const response = await setAdminCategoryActive(category.id, nextIsActive);
+            if (!response?.success || response.category?.is_active !== nextIsActive) {
+                throw new Error(response?.message || "The category status could not be updated.");
+            }
+
+            setCategoryDialogMode(null);
+            setStatusTarget(null);
+            notifySuccess(response.message || statusChange.success);
+            setReloadKey((key) => key + 1);
+        } catch (requestError) {
+            notifyError(getApiError(requestError));
+        } finally {
+            setFormSubmitting(false);
+            submittingRef.current = false;
+        }
+    };
+
     const handleSaveCategory = async (event) => {
         event.preventDefault();
         if (submittingRef.current) return;
@@ -296,11 +334,14 @@ export default function AdminCategories() {
                     .filter(([field]) => !["name", "description"].includes(field))
                     .map(([, messages]) => Array.isArray(messages) ? messages[0] : messages)
                     .find(Boolean);
-                setFormError(generalError || (!Object.keys(nextFieldErrors).length
-                    ? requestError.response?.data?.message || `The category could not be ${isEditing ? "updated" : "created"}.`
-                    : ""));
+                if (Object.keys(nextFieldErrors).length) setFormError("");
+                else {
+                    setFormError("");
+                    notifyError(generalError || requestError.response?.data?.message || `The category could not be ${isEditing ? "updated" : "created"}.`);
+                }
             } else {
-                setFormError(
+                setFormError("");
+                notifyError(
                     requestError.response?.data?.message
                     || requestError.response?.data?.detail
                     || requestError.message
@@ -336,7 +377,8 @@ export default function AdminCategories() {
                 setReloadKey((key) => key + 1);
             }
         } catch (requestError) {
-            setDeleteError(
+            setDeleteError("");
+            notifyError(
                 requestError.response?.data?.message
                 || requestError.response?.data?.detail
                 || requestError.message
@@ -366,11 +408,7 @@ export default function AdminCategories() {
 
     return (
         <section className="admin-categories-page" aria-labelledby="admin-categories-heading">
-            {successMessage && (
-                <p className="admin-categories-success" role="status" aria-live="polite">
-                    {successMessage}
-                </p>
-            )}
+            <FeedbackMessage type="success" message={successMessage} className="admin-categories-success" onDismiss={() => setSuccessMessage("")} />
             <div className="admin-categories-heading">
                 <div>
                     <p className="admin-categories-eyebrow">CATALOG MANAGEMENT</p>
@@ -484,6 +522,17 @@ export default function AdminCategories() {
                                         <td className="admin-category-actions">
                                             <button
                                                 type="button"
+                                                className="admin-category-status-action"
+                                                onClick={() => openStatusDialog(category)}
+                                                disabled={loading || formSubmitting}
+                                                aria-label={`${category.is_active ? "Deactivate" : "Activate"} ${category.name || "category"}`}
+                                            >
+                                                {category.is_active
+                                                    ? <><ToggleLeft size={15} aria-hidden="true" /><span>Deactivate</span></>
+                                                    : <><ToggleRight size={15} aria-hidden="true" /><span>Activate</span></>}
+                                            </button>
+                                            <button
+                                                type="button"
                                                 className="admin-category-edit-button"
                                                 onClick={() => openEditDialog(category.id)}
                                                 aria-label={`Edit ${category.name || "category"}`}
@@ -546,7 +595,7 @@ export default function AdminCategories() {
                     <section
                         ref={createDialogRef}
                         className="admin-category-create-dialog"
-                        role={isDeleting ? "alertdialog" : "dialog"}
+                        role={isDeleting || isChangingStatus ? "alertdialog" : "dialog"}
                         aria-modal="true"
                         aria-labelledby="admin-category-dialog-title"
                         aria-describedby="admin-category-dialog-description"
@@ -558,21 +607,30 @@ export default function AdminCategories() {
                             className="admin-category-dialog-close"
                             onClick={closeCategoryDialog}
                             disabled={formSubmitting}
-                            aria-label={`Close ${isDeleting ? "delete confirmation" : isEditing ? "edit" : "create"} category dialog`}
+                            aria-label={`Close ${isDeleting ? "delete confirmation" : isChangingStatus ? "status confirmation" : isEditing ? "edit" : "create"} category dialog`}
                         >
                             <X size={18} aria-hidden="true" />
                         </button>
                         <h2 id="admin-category-dialog-title">
-                            {isDeleting ? "Delete Category?" : isEditing ? "Edit Category" : "Add Category"}
+                            {isDeleting ? "Delete Category?" : isChangingStatus ? getCategoryStatusChange(statusTarget?.is_active, statusTarget?.name).title : isEditing ? "Edit Category" : "Add Category"}
                         </h2>
                         <p id="admin-category-dialog-description">
-                            {isDeleting
+                            {isChangingStatus
+                                ? getCategoryStatusChange(statusTarget?.is_active, statusTarget?.name || "this category").confirmation
+                                : isDeleting
                                 ? `Delete “${deleteTarget?.name || "this category"}”? It will be removed from the category list. This action can’t be undone from this page.`
                                 : isEditing
                                     ? "Update the name or description for this store category."
                                     : "Enter a name and optional description for this store category."}
                         </p>
-                        {isDeleting ? (
+                        {isChangingStatus ? (
+                            <div className="admin-category-form-actions">
+                                <button type="button" className="admin-category-form-cancel" onClick={closeCategoryDialog} disabled={formSubmitting}>Cancel</button>
+                                <button type="button" className="admin-category-form-submit" onClick={handleCategoryStatusChange} disabled={formSubmitting}>
+                                    {formSubmitting ? "Updating..." : (statusTarget?.is_active ? "Deactivate category" : "Activate category")}
+                                </button>
+                            </div>
+                        ) : isDeleting ? (
                             <>
                                 {deleteError && <p className="admin-category-form-error" role="alert">{deleteError}</p>}
                                 <div className="admin-category-form-actions">

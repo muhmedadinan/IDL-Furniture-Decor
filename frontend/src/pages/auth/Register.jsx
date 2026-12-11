@@ -7,6 +7,7 @@ import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import Button from "../../components/common/Button";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 
 
 import "./Register.css";
@@ -28,7 +29,6 @@ function Register() {
     // Error and loading states
     const [errors, setErrors] = useState({});
     const [loading, setLoading] = useState(false);
-    const [successMessage, setSuccessMessage] = useState("");
     const registrationInProgress = useRef(false);
 
     // Handle input changes
@@ -53,7 +53,6 @@ function Register() {
 
         registrationInProgress.current = true;
         setErrors({});
-        setSuccessMessage("");
 
         setLoading(true);
 
@@ -71,9 +70,10 @@ function Register() {
                 response.email
             );
 
-            setSuccessMessage(
+            notifySuccess(
                 response.message ||
-                "Registration successful. OTP sent to your email."
+                "Registration successful. OTP sent to your email.",
+                { position: "top-center" },
             );
 
             // Navigate to OTP verification page
@@ -98,14 +98,7 @@ function Register() {
 
                 setErrors(backendErrors);
 
-            } else {
-
-                setErrors({
-                    general:
-                        responseData?.message ||
-                        "Registration failed. Please try again.",
-                });
-            }
+            } else notifyError(responseData?.message || "Registration failed. Please try again.", { position: "top-center" });
 
         } finally {
             setLoading(false);
@@ -122,12 +115,6 @@ function Register() {
                 {errors.general && (
                     <p className="form-error" role="alert">
                         {errors.general}
-                    </p>
-                )}
-
-                {successMessage && (
-                    <p className="form-success" role="status">
-                        {successMessage}
                     </p>
                 )}
 
