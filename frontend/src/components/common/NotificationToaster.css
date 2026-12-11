@@ -5,6 +5,8 @@
   --toastify-color-dark: #fff;
   --toastify-color-success: #111;
   --toastify-color-error: #b42318;
+  --toastify-color-warning: #806000;
+  --toastify-color-info: #555;
   --toastify-text-color-light: #111;
   --toastify-text-color-dark: #111;
   --toastify-toast-width: min(360px, calc(100vw - 28px));
@@ -24,6 +26,30 @@
 
 .Toastify__toast--error {
   border-left: 4px solid #b42318;
+}
+
+.Toastify__toast--warning {
+  border-left: 4px solid #806000;
+}
+
+.Toastify__toast--info {
+  border-left: 4px solid #555;
+}
+
+.Toastify__toast.auth-monochrome-toast {
+  --toastify-color-error: #555;
+  border-color: #d0d0d0;
+  border-left: 4px solid #555;
+  background: #fff;
+  color: #222;
+}
+
+.Toastify__toast.auth-monochrome-toast .Toastify__toast-icon {
+  color: #444;
+}
+
+.Toastify__toast.auth-monochrome-toast .Toastify__progress-bar {
+  background: #555;
 }
 
 .Toastify__close-button {

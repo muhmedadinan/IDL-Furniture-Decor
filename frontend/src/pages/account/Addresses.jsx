@@ -67,7 +67,7 @@ export default function Addresses() {
         catch (err) { notifyError(err.response?.data?.message || "That address action failed."); }
     };
 
-    return <MainLayout><main className="account-page">
+    return <MainLayout><main className="account-page account-addresses-page">
         <div className="account-heading"><div><p className="account-eyebrow">MY ACCOUNT</p><h1>Saved addresses</h1><p>Manage the addresses you use for delivery.</p></div>{!form && <Button onClick={() => { setForm({ ...blankAddress }); setEditingId(null); setError(""); }}>Add address</Button>}</div>
         {error && <p className="account-alert" role="alert">{error}</p>}
         <FeedbackMessage

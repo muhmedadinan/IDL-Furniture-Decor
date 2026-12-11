@@ -23,12 +23,20 @@ def _error(message, errors=None, http_status=status.HTTP_400_BAD_REQUEST):
     return Response(body, status=http_status)
 
 
-def _locked_wishlist(customer):
-    """Lock the customer row to serialize wishlist creation and mutations."""
+def _locked_customer(customer):
+    """Lock the customer row before locking related cart or wishlist records."""
     user_model = get_user_model()
-    locked_customer = user_model.objects.select_for_update().get(pk=customer.pk)
+    return user_model.objects.select_for_update().get(pk=customer.pk)
+
+
+def _locked_wishlist_for_customer(locked_customer):
     wishlist, _ = Wishlist.objects.get_or_create(customer=locked_customer)
     return Wishlist.objects.select_for_update().get(pk=wishlist.pk)
+
+
+def _locked_wishlist(customer):
+    """Lock the customer row to serialize wishlist creation and mutations."""
+    return _locked_wishlist_for_customer(_locked_customer(customer))
 
 
 class CustomerWishlistAPIView(APIView):
@@ -56,12 +64,13 @@ class CustomerWishlistItemCreateAPIView(APIView):
         product_id = serializer.validated_data['product_id']
         try:
             with transaction.atomic():
+                locked_customer = _locked_customer(request.user)
                 product, error = get_customer_visible_product(product_id)
                 if error:
                     return _error('Unable to add product to wishlist.', {
                         'product_id': [error],
                     })
-                wishlist = _locked_wishlist(request.user)
+                wishlist = _locked_wishlist_for_customer(locked_customer)
 
                 item = WishlistItem.objects.select_for_update().filter(
                     wishlist=wishlist,

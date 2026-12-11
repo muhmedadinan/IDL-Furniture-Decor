@@ -205,6 +205,7 @@
     font-size: 10px;
     font-weight: 700;
     letter-spacing: .35px;
+    white-space: nowrap;
 }
 
 .admin-categories-table td {
@@ -222,22 +223,22 @@
 
 .admin-categories-table th:first-child,
 .admin-categories-table td:first-child {
-    width: 18%;
+    width: 16%;
 }
 
 .admin-categories-table th:nth-child(2),
 .admin-categories-table td:nth-child(2) {
-    width: 17%;
+    width: 15%;
 }
 
 .admin-categories-table th:nth-child(3),
 .admin-categories-table td:nth-child(3) {
-    width: 23%;
+    width: 20%;
 }
 
 .admin-categories-table th:nth-child(4),
 .admin-categories-table td:nth-child(4) {
-    width: 12%;
+    width: 10%;
 }
 
 .admin-categories-table th:nth-child(5),
@@ -247,7 +248,15 @@
 
 .admin-categories-table th:last-child,
 .admin-categories-table td:last-child {
-    width: 18%;
+    width: 27%;
+}
+
+.admin-categories-table th:last-child {
+    text-align: center;
+}
+
+.admin-categories-table td:last-child {
+    padding-inline: 8px;
 }
 
 .admin-category-name,
@@ -297,43 +306,49 @@
 
 .admin-category-actions {
     text-align: center;
-    white-space: nowrap;
+}
+
+.admin-category-action-group {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
 }
 
 .admin-category-edit-button,
 .admin-category-status-action {
-    min-height: 32px;
+    min-height: 30px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 0 9px;
+    gap: 4px;
+    padding: 0 6px;
     border: 1px solid #000000;
-    border-radius: 7px;
+    border-radius: 6px;
     background: #ffffff;
     color: #000000;
     font-size: 10px;
     font-weight: 600;
-}
-
-.admin-category-status-action {
-    margin-left: 10px;
+    line-height: 1;
+    white-space: nowrap;
 }
 
 .admin-category-delete-button {
-    min-height: 32px;
+    min-height: 30px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 0 9px;
+    gap: 4px;
+    padding: 0 6px;
     border: 1px solid #000000;
-    border-radius: 7px;
+    border-radius: 6px;
     background: #000000;
     color: #ffffff;
     font-size: 10px;
     font-weight: 600;
-    margin-left: 10px;
+    line-height: 1;
+    white-space: nowrap;
 }
 
 .admin-category-edit-button:hover {
@@ -355,6 +370,13 @@
 .admin-category-form-retry:focus-visible {
     outline: 2px solid #000000;
     outline-offset: 2px;
+}
+
+.admin-category-edit-button:disabled,
+.admin-category-status-action:disabled,
+.admin-category-delete-button:disabled {
+    cursor: wait;
+    opacity: .65;
 }
 
 .admin-categories-state {

@@ -136,7 +136,7 @@ test("unsaved Wishlist icon is an outlined black heart with accessible add state
     assert.doesNotMatch(markup, /Add to wishlist<\/button>/);
 });
 
-test("saved Wishlist icon is a filled black heart with accessible remove state", () => {
+test("saved Wishlist icon is a filled dark red heart with accessible remove state", () => {
     const markup = renderToString(h(WishlistIconButton, {
         isSaved: true,
         busy: true,
@@ -150,10 +150,29 @@ test("saved Wishlist icon is a filled black heart with accessible remove state",
     assert.match(markup, /aria-pressed="true"/);
     assert.match(markup, /aria-busy="true"/);
     assert.match(markup, /disabled=""/);
-    assert.match(markup, /fill="currentColor"/);
-    assert.match(markup, /stroke="currentColor"/);
+    assert.match(markup, /fill="#8b1e2d"/);
+    assert.match(markup, /stroke="#8b1e2d"/);
     assert.ok(wishlistActionStyles.every((styles) => styles.includes("color: #000")));
     assert.doesNotMatch(markup, /Remove from wishlist<\/button>/);
+});
+
+test("each product heart renders only its own saved state", () => {
+    const markup = renderToString(React.createElement("div", null,
+        h(WishlistIconButton, { isSaved: true, className: "product-a-heart" }),
+        h(WishlistIconButton, { isSaved: false, className: "product-b-heart" }),
+    ));
+
+    assert.match(markup, /class="product-a-heart"[^>]*aria-pressed="true"/);
+    assert.match(markup, /<svg[^>]*fill="#8b1e2d"[^>]*stroke="#8b1e2d"/);
+    assert.match(markup, /class="product-b-heart"[^>]*aria-pressed="false"/);
+    assert.match(markup, /<svg[^>]*fill="none"[^>]*stroke="currentColor"/);
+});
+
+test("pending wishlist buttons stay fully opaque while mutation locking remains", () => {
+    const [listingStyles, detailsStyles] = wishlistActionStyles;
+    assert.match(listingStyles, /\.customer-product-wishlist-button:disabled\s*\{[^}]*opacity:\s*1;/);
+    assert.match(listingStyles, /\.customer-shop-page\s+\.customer-product-wishlist-button:disabled\s*\{[^}]*background:\s*transparent;[^}]*color:\s*#000;/);
+    assert.match(detailsStyles, /\.product-detail-wishlist-button:disabled\s*\{[^}]*opacity:\s*1;/);
 });
 
 test("error messages render as persistent accessible alerts with the error style", () => {

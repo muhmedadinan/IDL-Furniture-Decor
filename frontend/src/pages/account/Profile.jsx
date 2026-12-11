@@ -17,6 +17,27 @@ const PROFILE_IMAGE_FORMATS = [
     { mimeType: "image/webp", extension: /\.webp$/i },
 ];
 
+export function ProfileSectionNavigation({ activeSection, onChange }) {
+    return (
+        <nav className="account-section-switcher" aria-label="Profile sections">
+            <button
+                type="button"
+                aria-pressed={activeSection === "profile"}
+                onClick={() => onChange("profile")}
+            >
+                My Profile
+            </button>
+            <button
+                type="button"
+                aria-pressed={activeSection === "security"}
+                onClick={() => onChange("security")}
+            >
+                Account Security
+            </button>
+        </nav>
+    );
+}
+
 function RemoveProfileImageDialog({ open, loading, error, onCancel, onConfirm }) {
     const dialogRef = useRef(null);
     const cancelButtonRef = useRef(null);
@@ -115,6 +136,7 @@ function RemoveProfileImageDialog({ open, loading, error, onCancel, onConfirm })
 
 export default function Profile() {
     const { user: profile, updateUser } = useAuth();
+    const [activeSection, setActiveSection] = useState("profile");
     const [imageMessage, setImageMessage] = useState(null);
     const [selectedImage, setSelectedImage] = useState(null);
     const [previewUrl, setPreviewUrl] = useState("");
@@ -224,10 +246,12 @@ export default function Profile() {
         setRemoveDialogOpen(false);
     };
 
-    return <MainLayout><main className="account-page">
+    return <MainLayout><main className="account-page account-profile-page">
         <div className="account-heading"><div><p className="account-eyebrow">MY ACCOUNT</p><h1>Your profile</h1><p>View and manage your personal details.</p></div><Link className="account-button" to="/edit-profile">Edit profile</Link></div>
         {!profile && <p>Loading your profile…</p>}
         {profile && <>
+            <ProfileSectionNavigation activeSection={activeSection} onChange={setActiveSection} />
+            <div hidden={activeSection !== "profile"}>
             <section className="account-card profile-image-card" aria-label="Profile image">
                 <div className="profile-image-avatar">
                     {(previewUrl || profile.profile_image) && !imageLoadFailed ? (
@@ -310,10 +334,20 @@ export default function Profile() {
                 <div><span>Account type</span><strong>{profile.role}</strong></div>
                 <Link to="/addresses">Manage saved addresses →</Link>
             </section>
-            <AccountSecuritySettings
-                currentEmail={profile.email}
-                onEmailChanged={updateUser}
-            />
+            </div>
+            <section className="account-security-view" aria-label="Account Security" hidden={activeSection !== "security"}>
+                <button
+                    className="account-back account-security-back"
+                    type="button"
+                    onClick={() => setActiveSection("profile")}
+                >
+                    ← Back to My Profile
+                </button>
+                <AccountSecuritySettings
+                    currentEmail={profile.email}
+                    onEmailChanged={updateUser}
+                />
+            </section>
         </>}
         <RemoveProfileImageDialog
             open={removeDialogOpen}

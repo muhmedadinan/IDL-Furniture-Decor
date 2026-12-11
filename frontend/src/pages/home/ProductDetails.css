@@ -283,7 +283,7 @@
 
 .product-detail-wishlist-button:disabled {
   cursor: not-allowed;
-  opacity: .55;
+  opacity: 1;
 }
 
 .product-detail-wishlist-button svg {

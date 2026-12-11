@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { requestPasswordReset, verifyPasswordResetOTP } from "../../services/authService";
@@ -6,6 +6,7 @@ import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import Button from "../../components/common/Button";
 import { notifyError, notifySuccess } from "../../utils/notifications.js";
+import { claimEffectNotification } from "../../utils/notificationEffectGuard.js";
 
 import "./PasswordReset.css";
 
@@ -29,6 +30,7 @@ function VerifyResetOTP() {
     const [loading, setLoading] = useState(false);
     const [resending, setResending] = useState(false);
     const [secondsLeft, setSecondsLeft] = useState(getInitialSecondsLeft);
+    const routeNotificationRef = useRef("");
 
     useEffect(() => {
         if (secondsLeft <= 0) return undefined;
@@ -39,7 +41,10 @@ function VerifyResetOTP() {
     }, [secondsLeft]);
 
     useEffect(() => {
-        if (location.state?.message) notifySuccess(location.state.message, { position: "top-center" });
+        const message = location.state?.message;
+        if (claimEffectNotification(routeNotificationRef, message)) {
+            notifySuccess(message, { position: "top-center" });
+        }
     }, [location.state?.message]);
 
     const handleSubmit = async (event) => {
@@ -55,7 +60,7 @@ function VerifyResetOTP() {
         try {
             const response = await verifyPasswordResetOTP({ email, otp });
             if (!response.reset_token) {
-                notifyError("OTP verification did not return a reset authorization. Request a new code.", { position: "top-center" });
+                notifyError("OTP verification did not return a reset authorization. Request a new code.", { position: "top-center", className: "auth-monochrome-toast" });
                 return;
             }
 
@@ -70,7 +75,7 @@ function VerifyResetOTP() {
             const data = verificationError.response?.data;
             const otpError = data?.errors?.otp;
             if (otpError) setError(Array.isArray(otpError) ? otpError[0] : otpError);
-            else notifyError(data?.message || "OTP verification failed. Please try again.", { position: "top-center" });
+            else notifyError(data?.message || "OTP verification failed. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
         } finally {
             setLoading(false);
         }
@@ -87,7 +92,7 @@ function VerifyResetOTP() {
             notifySuccess(response.message || "If an eligible account exists, a new code has been sent.", { position: "top-center" });
         } catch (resendError) {
             const data = resendError.response?.data;
-            notifyError(data?.message || "Could not request a new code. Please try again later.", { position: "top-center" });
+            notifyError(data?.message || "Could not request a new code. Please try again later.", { position: "top-center", className: "auth-monochrome-toast" });
         } finally {
             setResending(false);
         }
@@ -95,6 +100,7 @@ function VerifyResetOTP() {
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Verify Reset Code"
             subtitle={email ? `Enter the 6-digit code sent to ${email}.` : "Verify your email to continue."}
         >

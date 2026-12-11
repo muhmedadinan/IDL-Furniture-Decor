@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthContext";
 import { CartContext } from "./CartContext.js";
 import { getAuthSessionVersion } from "../services/authSession.js";
+import { addCartItemWithWishlistSync } from "../utils/cartWishlistSync.js";
 import { notifyError, notifySuccess } from "../utils/notifications.js";
 import {
     addCartItem as addCartItemRequest,
@@ -133,8 +134,15 @@ export function CartProvider({ children }) {
     }, [sessionKey]);
 
     const addItem = useCallback((productId, quantity = 1) => (
-        runMutation(() => addCartItemRequest(productId, quantity), "Added to cart.")
-    ), [runMutation]);
+        addCartItemWithWishlistSync({
+            productId,
+            sessionKey,
+            addToCart: () => runMutation(
+                () => addCartItemRequest(productId, quantity),
+                "Added to cart.",
+            ),
+        })
+    ), [runMutation, sessionKey]);
     const updateItemQuantity = useCallback((itemId, quantity) => (
         runMutation(() => updateCartItemRequest(itemId, quantity), "Cart quantity updated.")
     ), [runMutation]);

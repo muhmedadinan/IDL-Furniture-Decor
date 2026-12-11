@@ -1,4 +1,4 @@
-import api from "./api";
+import api from "./api.js";
 
 export const getAdminProducts = async ({
     page = 1,
@@ -19,9 +19,21 @@ export const getAdminProducts = async ({
     return (await api.get("admin/products/", { params })).data;
 };
 
-export const createAdminProduct = async (productData) => (
-    (await api.post("admin/products/", productData)).data
-);
+export const createAdminProduct = async (productData, images) => {
+    const formData = new FormData();
+    Object.entries(productData).forEach(([field, value]) => formData.append(field, value));
+    const metadata = images.map(({ altText, sortOrder, isPrimary }) => ({
+        alt_text: altText.trim(),
+        sort_order: Number(sortOrder),
+        is_primary: Boolean(isPrimary),
+    }));
+    images.forEach(({ file }) => formData.append("images", file));
+    formData.append("metadata", JSON.stringify(metadata));
+
+    return (await api.post("admin/products/", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+    })).data;
+};
 
 const getAdminProductPath = (productId) => (
     `admin/products/${encodeURIComponent(productId)}/`

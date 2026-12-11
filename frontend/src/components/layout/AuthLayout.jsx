@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
 import "./AuthLayout.css";
 
-function AuthLayout({ title, subtitle, children }) {
+function AuthLayout({ title, subtitle, children, theme = "" }) {
   return (
-    <div className="auth-layout">
+    <div className={`auth-layout${theme ? ` auth-layout--${theme}` : ""}`}>
       <div className="auth-brand">
         <Link to="/" className="auth-logo">
           IDL Furniture & Decor

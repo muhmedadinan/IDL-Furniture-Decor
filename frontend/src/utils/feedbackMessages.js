@@ -1,4 +1,6 @@
-export const SUCCESS_MESSAGE_DURATION_MS = 5000;
+import { TOAST_DURATIONS_MS } from "./notifications.js";
+
+export const SUCCESS_MESSAGE_DURATION_MS = TOAST_DURATIONS_MS.success;
 
 export function shouldAutoDismissMessage(type, message, onDismiss) {
     return type === "success" && Boolean(message) && Boolean(onDismiss);

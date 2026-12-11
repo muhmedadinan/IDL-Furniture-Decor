@@ -4,18 +4,15 @@ import {
     ImagePlus,
     LoaderCircle,
     Plus,
-    RotateCcw,
     Trash2,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import ProductImageCropDialog from "../../components/admin/ProductImageCropDialog";
 import { getAdminCategories } from "../../services/adminCategoryService";
-import {
-    createAdminProduct,
-    getAdminProductImages,
-    uploadAdminProductImages,
-} from "../../services/adminProductService";
+import { createAdminProduct } from "../../services/adminProductService";
+import { notifyError } from "../../utils/notifications.js";
 import { isValidProductQuantityLimit, MAX_CART_ITEM_QUANTITY } from "../../utils/productQuantityLimit.js";
+import { notifyProductCreationOutcome } from "./adminProductNotifications.js";
 import "./AdminProductCreate.css";
 
 const MAX_PRODUCT_IMAGES = 8;
@@ -65,7 +62,7 @@ function getApiError(error, fallback) {
 function getFieldErrors(errors) {
     if (!errors || typeof errors !== "object") return {};
     return Object.fromEntries(
-        ["name", "description", "price", "category", "stock_quantity", "maximum_quantity_per_customer", "is_published"]
+        ["name", "description", "price", "category", "stock_quantity", "maximum_quantity_per_customer", "is_published", "images"]
             .filter((field) => errors[field])
             .map((field) => [
                 field === "stock_quantity" ? "stockQuantity"
@@ -107,25 +104,6 @@ function validateImageType(file) {
     return Boolean(extensions[file.type]?.includes(extension));
 }
 
-function sameImageMetadata(images, uploadedImages) {
-    if (images.length !== uploadedImages.length) return false;
-
-    const expected = images
-        .map((image, index) => ({
-            alt_text: image.altText.trim(),
-            sort_order: Number(image.sortOrder),
-            is_primary: image.isPrimary,
-            index,
-        }))
-        .sort((a, b) => a.sort_order - b.sort_order || a.index - b.index);
-
-    return uploadedImages.every((image, index) => (
-        image.alt_text === expected[index].alt_text
-        && image.sort_order === expected[index].sort_order
-        && image.is_primary === expected[index].is_primary
-    ));
-}
-
 export default function AdminProductCreate() {
     const navigate = useNavigate();
     const [product, setProduct] = useState(blankProduct);
@@ -136,15 +114,11 @@ export default function AdminProductCreate() {
     const [fieldErrors, setFieldErrors] = useState({});
     const [formError, setFormError] = useState("");
     const [imageSelectionError, setImageSelectionError] = useState("");
-    const [imageUploadError, setImageUploadError] = useState("");
     const [selectedImages, setSelectedImages] = useState([]);
     const [cropQueue, setCropQueue] = useState([]);
     const [validatingImages, setValidatingImages] = useState(false);
     const [submitting, setSubmitting] = useState(false);
-    const [createdProductId, setCreatedProductId] = useState(null);
     const [creationUncertain, setCreationUncertain] = useState(false);
-    const [retryBlocked, setRetryBlocked] = useState(false);
-    const [retrySelectionChanged, setRetrySelectionChanged] = useState(false);
     const submitLockRef = useRef(false);
     const nameInputRef = useRef(null);
     const fileInputRef = useRef(null);
@@ -207,13 +181,7 @@ export default function AdminProductCreate() {
         setSelectedImages((current) => current.map((image) => (
             image.id === imageId ? { ...image, [field]: value } : image
         )));
-        if (createdProductId) {
-            setRetrySelectionChanged(true);
-            setRetryBlocked(false);
-            setImageUploadError("Image details changed. Retry will check the product first to avoid duplicate uploads.");
-        } else {
-            setImageUploadError("");
-        }
+        setFieldErrors((current) => ({ ...current, images: "" }));
     };
 
     const choosePrimaryImage = (imageId) => {
@@ -221,11 +189,7 @@ export default function AdminProductCreate() {
             ...image,
             isPrimary: image.id === imageId,
         })));
-        if (createdProductId) {
-            setRetrySelectionChanged(true);
-            setRetryBlocked(false);
-            setImageUploadError("Image details changed. Retry will check the product first to avoid duplicate uploads.");
-        }
+        setFieldErrors((current) => ({ ...current, images: "" }));
     };
 
     const removeImage = (imageId) => {
@@ -238,13 +202,10 @@ export default function AdminProductCreate() {
             isPrimary: image.id === promotedImageId || (image.isPrimary && !promotedImageId),
         })));
         setImageSelectionError("");
-        if (createdProductId) {
-            setRetrySelectionChanged(true);
-            setRetryBlocked(false);
-            setImageUploadError("Image selection changed. Retry will check the product first to avoid duplicate uploads.");
-        } else {
-            setImageUploadError("");
-        }
+        setFieldErrors((current) => ({
+            ...current,
+            images: remaining.length === 0 ? current.images : "",
+        }));
     };
 
     const handleImageSelection = async (event) => {
@@ -319,11 +280,7 @@ export default function AdminProductCreate() {
         };
         setSelectedImages((current) => [...current, nextImage]);
         setCropQueue((current) => current.slice(1));
-        if (createdProductId) {
-            setRetrySelectionChanged(true);
-            setRetryBlocked(false);
-            setImageUploadError("Image selection changed. Retry will check the product first to avoid duplicate uploads.");
-        }
+        setFieldErrors((current) => ({ ...current, images: "" }));
     };
 
     const skipCurrentCrop = () => setCropQueue((current) => current.slice(1));
@@ -348,6 +305,7 @@ export default function AdminProductCreate() {
         }
 
         if (!product.category) errors.category = "Choose a category.";
+        if (selectedImages.length === 0) errors.images = "Upload at least one product image.";
         if (!/^\d+$/.test(stockText) || !Number.isSafeInteger(Number(stockText)) || Number(stockText) > MAX_STOCK_QUANTITY) {
             errors.stockQuantity = "Enter a whole stock quantity of zero or more.";
         }
@@ -375,23 +333,16 @@ export default function AdminProductCreate() {
         });
     };
 
-    const uploadSelectedImages = async (productId) => {
-        const response = await uploadAdminProductImages(productId, selectedImages);
-        if (!response?.success || !Array.isArray(response.images) || response.images.length !== selectedImages.length) {
-            throw new Error(response?.message || "The image upload did not complete successfully.");
-        }
-    };
-
     const handleSubmit = async (event) => {
         event.preventDefault();
-        if (submitLockRef.current || createdProductId || creationUncertain || validatingImages || cropQueue.length) return;
+        if (submitLockRef.current || creationUncertain || validatingImages || cropQueue.length) return;
 
         const errors = validateProduct();
         setFieldErrors(errors);
         setFormError("");
-        setImageUploadError("");
         if (Object.keys(errors).length) {
-            nameInputRef.current?.focus();
+            if (errors.images) fileInputRef.current?.focus();
+            else nameInputRef.current?.focus();
             return;
         }
         if (categoryLoading || categoryError) {
@@ -411,41 +362,37 @@ export default function AdminProductCreate() {
                 stock_quantity: Number(product.stockQuantity),
                 maximum_quantity_per_customer: Number(product.maxQuantityPerCustomer),
                 is_published: product.isPublished === "true",
-            });
+            }, selectedImages);
 
             const productId = response?.product?.id;
             if (!response?.success || productId === undefined || productId === null) {
+                const message = response?.success
+                    ? "The server accepted the product but did not return its ID. Check the product list before retrying."
+                    : response?.message || "Product could not be created.";
                 if (response?.success) {
                     setCreationUncertain(true);
-                    setFormError("The server accepted the product but did not return its ID. To avoid creating a duplicate, this form cannot submit again. Check the product list before retrying.");
+                    setFormError(`${message} To avoid creating a duplicate, this form cannot submit again.`);
+                    notifyProductCreationOutcome({ success: false, message, notify: notifyError });
                     return;
                 }
                 setFieldErrors(getFieldErrors(response?.errors));
-                setFormError(response?.message || "Product could not be created.");
+                setFormError(message);
+                notifyProductCreationOutcome({ success: false, message, notify: notifyError });
                 return;
             }
 
-            setCreatedProductId(productId);
-            if (!selectedImages.length) {
-                goToProducts(productId);
-                return;
-            }
-
-            try {
-                await uploadSelectedImages(productId);
-                goToProducts(productId);
-            } catch (uploadError) {
-                setImageUploadError(
-                    `Product #${productId} was created, but its images were not confirmed. Your selected images are preserved. Retry will check the product first to avoid uploading duplicates. ${getApiError(uploadError, "Image upload failed.")}`,
-                );
-            }
+            goToProducts(productId);
         } catch (error) {
             if (!error.response) {
                 setCreationUncertain(true);
-                setFormError("The server response was lost, so the product creation result is unknown. To avoid a duplicate product, this form cannot submit again. Check the product list before retrying.");
+                const message = "The server response was lost, so the product creation result is unknown. Check the product list before retrying.";
+                setFormError(`${message} To avoid a duplicate product, this form cannot submit again.`);
+                notifyProductCreationOutcome({ success: false, message, notify: notifyError });
             } else {
                 setFieldErrors(getFieldErrors(error.response.data?.errors));
-                setFormError(getApiError(error, "Unable to create the product. Please try again."));
+                const message = getApiError(error, "Unable to create the product. Please try again.");
+                setFormError(message);
+                notifyProductCreationOutcome({ success: false, message, notify: notifyError });
             }
         } finally {
             submitLockRef.current = false;
@@ -453,41 +400,7 @@ export default function AdminProductCreate() {
         }
     };
 
-    const handleRetryImages = async () => {
-        if (!createdProductId || submitLockRef.current || !selectedImages.length) return;
-
-        submitLockRef.current = true;
-        setSubmitting(true);
-        setRetryBlocked(false);
-        setImageUploadError("");
-
-        try {
-            const existingResponse = await getAdminProductImages(createdProductId);
-            if (!existingResponse?.success || !Array.isArray(existingResponse.images)) {
-                throw new Error(existingResponse?.message || "Could not verify the product's existing images.");
-            }
-
-            if (existingResponse.images.length > 0) {
-                if (!retrySelectionChanged && sameImageMetadata(selectedImages, existingResponse.images)) {
-                    goToProducts(createdProductId);
-                    return;
-                }
-                setRetryBlocked(true);
-                setImageUploadError("This product already has image records that do not match the selected files. Upload was skipped to avoid creating duplicates. Return to the product list and review the product before trying again.");
-                return;
-            }
-
-            await uploadSelectedImages(createdProductId);
-            goToProducts(createdProductId);
-        } catch (error) {
-            setImageUploadError(getApiError(error, "Image upload could not be retried. Your selected images are preserved."));
-        } finally {
-            submitLockRef.current = false;
-            setSubmitting(false);
-        }
-    };
-
-    const fieldsDisabled = submitting || Boolean(createdProductId) || creationUncertain;
+    const fieldsDisabled = submitting || creationUncertain;
     const imageFieldsDisabled = submitting || creationUncertain || cropQueue.length > 0;
 
     return (
@@ -499,29 +412,11 @@ export default function AdminProductCreate() {
                     </Link>
                     <p className="admin-product-create-eyebrow">CATALOG</p>
                     <h2 id="admin-product-create-title">Add Product</h2>
-                    <p>Enter product details and optionally add product images.</p>
+                    <p>Enter product details and upload at least one product image.</p>
                 </div>
             </div>
 
             {formError && <div className="admin-product-create-error" role="alert">{formError}</div>}
-
-            {createdProductId && imageUploadError && (
-                <div className="admin-product-upload-retry" role="alert">
-                    <strong>Product created; image upload needs attention</strong>
-                    <p>{imageUploadError}</p>
-                    <div className="admin-product-upload-retry-actions">
-                        <button
-                            type="button"
-                            onClick={handleRetryImages}
-                            disabled={submitting || retryBlocked || validatingImages || selectedImages.length === 0}
-                        >
-                            {submitting ? <LoaderCircle size={15} className="is-spinning" aria-hidden="true" /> : <RotateCcw size={15} aria-hidden="true" />}
-                            Retry image upload
-                        </button>
-                        <Link to="/admin/products">Return to Products</Link>
-                    </div>
-                </div>
-            )}
 
             {creationUncertain && (
                 <div className="admin-product-upload-retry-actions admin-product-uncertain-actions">
@@ -680,8 +575,8 @@ export default function AdminProductCreate() {
                 <section className="admin-product-form-card" aria-labelledby="admin-product-images-heading">
                     <div className="admin-product-form-card-heading admin-product-images-heading">
                         <div>
-                            <h3 id="admin-product-images-heading">Product images <span>(optional)</span></h3>
-                            <p>Choose up to {MAX_PRODUCT_IMAGES} JPEG, PNG, or WEBP images. Each file must be 5 MiB or smaller and 100–4000 pixels in each dimension.</p>
+                            <h3 id="admin-product-images-heading">Product images <span aria-hidden="true">*</span></h3>
+                            <p>At least one image is required. Choose up to {MAX_PRODUCT_IMAGES} JPEG, PNG, or WEBP images. Each file must be 5 MiB or smaller and 100–4000 pixels in each dimension.</p>
                         </div>
                         <label className={`admin-product-image-select${fieldsDisabled ? " is-disabled" : ""}`}>
                             <ImagePlus size={16} aria-hidden="true" />
@@ -691,20 +586,25 @@ export default function AdminProductCreate() {
                                 type="file"
                                 accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                                 multiple
+                                required
                                 onChange={handleImageSelection}
                                 disabled={imageFieldsDisabled || validatingImages || selectedImages.length >= MAX_PRODUCT_IMAGES}
                                 aria-label="Select product images"
+                                aria-required="true"
+                                aria-invalid={Boolean(fieldErrors.images)}
+                                aria-describedby={fieldErrors.images ? "admin-product-images-error" : undefined}
                             />
                         </label>
                     </div>
 
                     {validatingImages && <p className="admin-product-image-validation-status" role="status">Checking image files…</p>}
                     {imageSelectionError && <p className="admin-product-field-error" role="alert">{imageSelectionError}</p>}
+                    {fieldErrors.images && <p className="admin-product-field-error" id="admin-product-images-error" role="alert">{fieldErrors.images}</p>}
 
                     {selectedImages.length === 0 ? (
                         <div className="admin-product-images-empty">
                             <ImagePlus size={20} aria-hidden="true" />
-                            <span>No images selected.</span>
+                            <span>At least one image must be selected.</span>
                         </div>
                     ) : (
                         <fieldset className="admin-product-image-list" disabled={imageFieldsDisabled}>
@@ -766,25 +666,17 @@ export default function AdminProductCreate() {
                     )}
                 </section>
 
-                {!createdProductId && (
-                    <div className="admin-product-create-actions">
-                        <Link to="/admin/products" className="admin-product-cancel-button">Cancel</Link>
-                        <button
-                            type="submit"
-                            className="admin-product-submit-button"
-                            disabled={submitting || validatingImages || cropQueue.length > 0 || categoryLoading || Boolean(categoryError) || categories.length === 0 || creationUncertain}
-                        >
-                            {submitting ? <LoaderCircle size={15} className="is-spinning" aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
-                            {submitting ? "Creating product…" : "Create Product"}
-                        </button>
-                    </div>
-                )}
-
-                {createdProductId && !imageUploadError && !creationUncertain && (
-                    <p className="admin-product-image-validation-status" role="status">
-                        Product created. Finishing image upload…
-                    </p>
-                )}
+                <div className="admin-product-create-actions">
+                    <Link to="/admin/products" className="admin-product-cancel-button">Cancel</Link>
+                    <button
+                        type="submit"
+                        className="admin-product-submit-button"
+                        disabled={submitting || validatingImages || cropQueue.length > 0 || categoryLoading || Boolean(categoryError) || categories.length === 0 || creationUncertain}
+                    >
+                        {submitting ? <LoaderCircle size={15} className="is-spinning" aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
+                        {submitting ? "Creating product…" : "Create Product"}
+                    </button>
+                </div>
             </form>
             {cropQueue.length > 0 && (
                 <ProductImageCropDialog

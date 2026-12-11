@@ -21,6 +21,7 @@ const currencyFormatter = new Intl.NumberFormat("en-IN", {
 });
 
 const formatPrice = (value) => {
+    if (value === null || value === undefined || value === "") return "Price unavailable";
     const price = Number(value);
     return Number.isFinite(price) ? currencyFormatter.format(price) : "Price unavailable";
 };
@@ -246,7 +247,8 @@ function CartPage() {
                                 const image = productImages.find((candidate) => candidate.is_primary) || productImages[0];
                                 const imageUrl = getImageUrl(image?.image);
                                 const showImage = imageUrl && !failedImages.has(item.id);
-                                const unavailable = product.availability === "out_of_stock";
+                                const productNoLongerAvailable = !item.product;
+                                const unavailable = productNoLongerAvailable || product.availability === "out_of_stock";
                                 const productLimit = getProductQuantityLimit(product.maximum_quantity_per_customer);
                                 const overConfiguredLimit = Number(item.quantity) > productLimit;
                                 const productDetailsPath = typeof product.slug === "string" && product.slug.trim()
@@ -292,18 +294,22 @@ function CartPage() {
                                                     : product.name || "Product unavailable"}
                                             </h3>
                                             <p className="customer-cart-unit-price">
-                                                {formatPrice(item.unit_price)} <span>each</span>
+                                                {formatPrice(productNoLongerAvailable ? null : item.unit_price)} <span>each</span>
                                             </p>
                                             {unavailable && (
                                                 <p className="customer-cart-unavailable" role="status">
-                                                    Currently out of stock. Remove this item to continue.
+                                                    {productNoLongerAvailable
+                                                        ? "This product is no longer available. Remove this item to continue."
+                                                        : "Currently out of stock. Remove this item to continue."}
                                                 </p>
                                             )}
                                             <div className="customer-cart-item-controls">
-                                                <p className="customer-cart-quantity-limit" role="status">
-                                                    This product has a limit of {productLimit} per customer.
-                                                    {overConfiguredLimit && ` Your current quantity is above this limit. Reduce it to ${productLimit} or remove this item.`}
-                                                </p>
+                                                {!productNoLongerAvailable && (
+                                                    <p className="customer-cart-quantity-limit" role="status">
+                                                        This product has a limit of {productLimit} per customer.
+                                                        {overConfiguredLimit && ` Your current quantity is above this limit. Reduce it to ${productLimit} or remove this item.`}
+                                                    </p>
+                                                )}
                                                 <div className="customer-cart-quantity" aria-label={`Quantity for ${product.name || "product"}`}>
                                                     <button
                                                         type="button"
@@ -339,7 +345,7 @@ function CartPage() {
                                         </div>
 
                                         <p className="customer-cart-subtotal" aria-label="Item subtotal">
-                                            {formatPrice(item.item_subtotal)}
+                                            {formatPrice(productNoLongerAvailable ? null : item.item_subtotal)}
                                         </p>
                                     </article>
                                 );

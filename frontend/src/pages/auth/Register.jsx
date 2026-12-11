@@ -98,7 +98,7 @@ function Register() {
 
                 setErrors(backendErrors);
 
-            } else notifyError(responseData?.message || "Registration failed. Please try again.", { position: "top-center" });
+            } else notifyError(responseData?.message || "Registration failed. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
 
         } finally {
             setLoading(false);
@@ -108,6 +108,7 @@ function Register() {
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Create Account"
             subtitle="Create your IDL Furniture & Decor account"
         >

@@ -44,7 +44,7 @@ function VerifyOTP() {
 
             if (!response.data?.success) {
                 verificationInProgress.current = false;
-                notifyError(response.data?.message || "OTP verification failed. Please try again.", { position: "top-center" });
+                notifyError(response.data?.message || "OTP verification failed. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
                 return;
             }
 
@@ -52,7 +52,7 @@ function VerifyOTP() {
             notifySuccess(
                 response.data.message ||
                 "Your account has been verified successfully.",
-                { position: "top-center" },
+                { position: "top-center", className: "auth-monochrome-toast" },
             );
 
             sessionStorage.removeItem("registration_email");
@@ -67,7 +67,7 @@ function VerifyOTP() {
                 error.response?.data?.message ||
                 error.response?.data?.errors?.otp?.[0] ||
                 "OTP verification failed. Please try again.",
-                { position: "top-center" },
+                { position: "top-center", className: "auth-monochrome-toast" },
             );
         } finally {
             setLoading(false);
@@ -76,6 +76,7 @@ function VerifyOTP() {
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Verify Your Email"
             subtitle={`Enter the 6-digit OTP sent to ${email}`}
         >

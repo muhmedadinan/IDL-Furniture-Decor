@@ -14,7 +14,11 @@ function WishlistIconButton({ isSaved, disabled = false, busy = false, onClick, 
             aria-pressed={Boolean(isSaved)}
             aria-busy={Boolean(busy)}
         >
-            <Heart aria-hidden="true" fill={isSaved ? "currentColor" : "none"} />
+            <Heart
+                aria-hidden="true"
+                fill={isSaved ? "#8b1e2d" : "none"}
+                stroke={isSaved ? "#8b1e2d" : "currentColor"}
+            />
         </button>
     );
 }

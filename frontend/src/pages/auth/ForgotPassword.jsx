@@ -40,7 +40,7 @@ function ForgotPassword() {
             const data = requestError.response?.data;
             const emailError = data?.errors?.email;
             if (emailError) setError(Array.isArray(emailError) ? emailError[0] : emailError);
-            else notifyError(data?.message || "We could not process your request. Please try again.", { position: "top-center" });
+            else notifyError(data?.message || "We could not process your request. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
         } finally {
             setLoading(false);
         }
@@ -48,6 +48,7 @@ function ForgotPassword() {
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Forgot Password?"
             subtitle="Enter your account email and we’ll send a password reset code."
         >

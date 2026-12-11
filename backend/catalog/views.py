@@ -3,12 +3,12 @@ import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q, Sum
 from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -34,8 +34,15 @@ from .serializers import (
 logger = logging.getLogger(__name__)
 
 
+class _ProductCreationValidationError(Exception):
+    def __init__(self, errors):
+        self.errors = errors
+        super().__init__('Product creation validation failed.')
+
+
 class AdminProductListAPIView(APIView):
     permission_classes = [IsAdminUser]
+    parser_classes = [JSONParser, FormParser, MultiPartParser]
 
     def get(self, request):
         query_serializer = AdminProductListQuerySerializer(data=request.query_params)
@@ -77,10 +84,26 @@ class AdminProductListAPIView(APIView):
             many=True,
             context={'request': request},
         )
-        return paginator.get_paginated_response(serializer.data)
+        response = paginator.get_paginated_response(serializer.data)
+        response.data['total_stock'] = Product.objects.filter(
+            is_deleted=False,
+        ).aggregate(total_stock=Sum('stock_quantity'))['total_stock'] or 0
+        return response
 
     def post(self, request):
-        serializer = ProductSerializer(data=request.data)
+        uploaded_files = request.FILES.getlist('images')
+        if not uploaded_files:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'images': ['Upload at least one product image.']},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        product_data = request.data.copy()
+        product_data.pop('images', None)
+        metadata_value = request.data.get('metadata')
+        product_data.pop('metadata', None)
+        serializer = ProductSerializer(data=product_data)
         if not serializer.is_valid():
             return Response({
                 'success': False,
@@ -88,6 +111,74 @@ class AdminProductListAPIView(APIView):
                 'errors': serializer.errors,
             }, status=status.HTTP_400_BAD_REQUEST)
 
+        if len(uploaded_files) > MAX_PRODUCT_IMAGES:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {
+                    'images': [f'A product cannot have more than {MAX_PRODUCT_IMAGES} images.'],
+                },
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        if metadata_value is None:
+            metadata_items = [{} for _ in uploaded_files]
+        else:
+            try:
+                metadata_items = json.loads(metadata_value)
+            except (TypeError, json.JSONDecodeError):
+                return Response({
+                    'success': False,
+                    'message': 'Validation failed.',
+                    'errors': {'metadata': ['Provide metadata as a valid JSON array.']},
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            if not isinstance(metadata_items, list) or len(metadata_items) != len(uploaded_files):
+                return Response({
+                    'success': False,
+                    'message': 'Validation failed.',
+                    'errors': {
+                        'metadata': [
+                            'Provide one metadata object per uploaded image, in the same order.'
+                        ],
+                    },
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+        validated_metadata = []
+        metadata_errors = {}
+        allowed_metadata_fields = {'alt_text', 'sort_order', 'is_primary'}
+        for index, metadata in enumerate(metadata_items):
+            if not isinstance(metadata, dict):
+                metadata_errors[str(index)] = ['Each metadata entry must be an object.']
+                continue
+            unknown_fields = set(metadata) - allowed_metadata_fields
+            if unknown_fields:
+                metadata_errors[str(index)] = {
+                    field: ['This metadata field is not supported.']
+                    for field in sorted(unknown_fields)
+                }
+                continue
+
+            metadata_serializer = ProductImageUploadMetadataSerializer(data=metadata)
+            if not metadata_serializer.is_valid():
+                metadata_errors[str(index)] = metadata_serializer.errors
+            else:
+                validated_metadata.append(metadata_serializer.validated_data)
+
+        primary_count = sum(
+            1 for metadata in validated_metadata if metadata.get('is_primary', False)
+        )
+        if primary_count > 1:
+            metadata_errors['primary'] = ['Only one primary image is allowed per product.']
+        if metadata_errors:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'metadata': metadata_errors},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        created_files = []
+        created_images = []
+        saving_images = False
         try:
             with transaction.atomic():
                 category = Category.objects.select_for_update().get(
@@ -104,15 +195,50 @@ class AdminProductListAPIView(APIView):
                         },
                     }, status=status.HTTP_400_BAD_REQUEST)
                 product = serializer.save()
+                saving_images = True
+
+                image_serializers = []
+                image_errors = {}
+                for index, (uploaded_file, metadata) in enumerate(
+                    zip(uploaded_files, validated_metadata),
+                ):
+                    image_serializer = ProductImageSerializer(data={
+                        'product': product.pk,
+                        'image': uploaded_file,
+                        **metadata,
+                    })
+                    if not image_serializer.is_valid():
+                        image_errors[str(index)] = image_serializer.errors
+                    else:
+                        image_serializers.append(image_serializer)
+                if image_errors:
+                    raise _ProductCreationValidationError({'images': image_errors})
+
+                for image_serializer in image_serializers:
+                    image = ProductImage(**image_serializer.validated_data)
+                    uploaded_file = image.image.file
+                    image.image.save(uploaded_file.name, uploaded_file, save=False)
+                    created_files.append((image.image.storage, image.image.name))
+                    image.save(force_insert=True)
+                    created_images.append(image)
         except Category.DoesNotExist:
+            self._cleanup_created_files(created_files)
             return Response({
                 'success': False,
                 'message': 'Validation failed.',
                 'errors': {'category': ['The selected category does not exist.']},
             }, status=status.HTTP_400_BAD_REQUEST)
+        except _ProductCreationValidationError as exc:
+            self._cleanup_created_files(created_files)
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': exc.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
         except DjangoValidationError as exc:
+            self._cleanup_created_files(created_files)
             errors = getattr(exc, 'message_dict', None) or {
-                'non_field_errors': exc.messages,
+                'images': exc.messages,
             }
             return Response({
                 'success': False,
@@ -120,15 +246,35 @@ class AdminProductListAPIView(APIView):
                 'errors': errors,
             }, status=status.HTTP_400_BAD_REQUEST)
         except IntegrityError:
+            self._cleanup_created_files(created_files)
+            if not saving_images:
+                return Response({
+                    'success': False,
+                    'message': 'A product with this name or generated slug already exists.',
+                    'errors': {
+                        'non_field_errors': [
+                            'A product with this name or generated slug already exists.'
+                        ],
+                    },
+                }, status=status.HTTP_400_BAD_REQUEST)
             return Response({
                 'success': False,
-                'message': 'A product with this name or generated slug already exists.',
+                'message': 'Product creation could not be completed.',
                 'errors': {
-                    'non_field_errors': [
-                        'A product with this name or generated slug already exists.'
-                    ],
+                    'non_field_errors': ['The product or image data conflicts with existing data.'],
                 },
             }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            self._cleanup_created_files(created_files)
+            logger.exception('Admin product creation failed while saving product images.')
+            return Response({
+                'success': False,
+                'message': 'Product creation could not be completed.',
+                'errors': {'images': ['The product and image batch could not be saved.']},
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        created_images.sort(key=lambda image: (image.sort_order, image.pk))
+        product.refresh_from_db()
 
         return Response({
             'success': True,
@@ -138,6 +284,18 @@ class AdminProductListAPIView(APIView):
                 context={'request': request},
             ).data,
         }, status=status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _cleanup_created_files(created_files):
+        for storage, name in created_files:
+            try:
+                storage.delete(name)
+            except Exception as exc:
+                logger.warning(
+                    'Product image cleanup failed after a rolled-back create '
+                    '(exception=%s).',
+                    type(exc).__name__,
+                )
 
 
 class CustomerProductListAPIView(APIView):
@@ -747,6 +905,17 @@ class AdminProductImageDetailAPIView(APIView):
                         'message': 'Product image not found.',
                     }, status=status.HTTP_404_NOT_FOUND)
 
+                if ProductImage.objects.filter(product=product).count() <= 1:
+                    return Response({
+                        'success': False,
+                        'message': 'A product must keep at least one image.',
+                        'errors': {
+                            'image': [
+                                'Upload a replacement image before deleting the last product image.'
+                            ],
+                        },
+                    }, status=status.HTTP_400_BAD_REQUEST)
+
                 storage = image.image.storage
                 stored_name = image.image.name
                 was_primary = image.is_primary
@@ -881,27 +1050,30 @@ class AdminCategoryDetailAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
     def patch(self, request, category_id):
-        category = self.get_category(category_id)
-        if category is None:
-            return Response({
-                'success': False,
-                'message': 'Category not found.',
-            }, status=status.HTTP_404_NOT_FOUND)
-
-        serializer = CategorySerializer(
-            category,
-            data=request.data,
-            partial=True,
-        )
-        if not serializer.is_valid():
-            return Response({
-                'success': False,
-                'message': 'Validation failed.',
-                'errors': serializer.errors,
-            }, status=status.HTTP_400_BAD_REQUEST)
-
         try:
             with transaction.atomic():
+                category = Category.objects.select_for_update().filter(
+                    id=category_id,
+                    is_deleted=False,
+                ).first()
+                if category is None:
+                    return Response({
+                        'success': False,
+                        'message': 'Category not found.',
+                    }, status=status.HTTP_404_NOT_FOUND)
+
+                serializer = CategorySerializer(
+                    category,
+                    data=request.data,
+                    partial=True,
+                )
+                if not serializer.is_valid():
+                    return Response({
+                        'success': False,
+                        'message': 'Validation failed.',
+                        'errors': serializer.errors,
+                    }, status=status.HTTP_400_BAD_REQUEST)
+
                 category = serializer.save()
         except IntegrityError:
             return AdminCategoryListCreateAPIView.constraint_conflict_response()

@@ -10,6 +10,15 @@ from .serializers import (
 )
 
 
+def is_customer_visible_product(product):
+    return bool(
+        product.is_published
+        and not product.is_deleted
+        and product.category.is_active
+        and not product.category.is_deleted
+    )
+
+
 class CartProductSerializer(serializers.ModelSerializer):
     category = CustomerProductCategorySerializer(read_only=True)
     images = ProductImageListSerializer(many=True, read_only=True)
@@ -27,17 +36,28 @@ class CartProductSerializer(serializers.ModelSerializer):
 
 
 class CartItemReadSerializer(serializers.ModelSerializer):
-    product = CartProductSerializer(read_only=True)
-    unit_price = serializers.DecimalField(
-        source='product.price', max_digits=12, decimal_places=2, read_only=True,
-    )
+    product = serializers.SerializerMethodField()
+    unit_price = serializers.SerializerMethodField()
     item_subtotal = serializers.SerializerMethodField()
 
     class Meta:
         model = CartItem
         fields = ('id', 'product', 'unit_price', 'quantity', 'item_subtotal')
 
+    def get_product(self, obj):
+        product = obj.product
+        if not is_customer_visible_product(product):
+            return None
+        return CartProductSerializer(product, context=self.context).data
+
+    def get_unit_price(self, obj):
+        if not is_customer_visible_product(obj.product):
+            return None
+        return format(obj.product.price, '.2f')
+
     def get_item_subtotal(self, obj):
+        if not is_customer_visible_product(obj.product):
+            return None
         return format(obj.product.price * obj.quantity, '.2f')
 
 
@@ -76,7 +96,11 @@ def serialize_cart(cart, context=None):
     )
     item_data = CartItemReadSerializer(items, many=True, context=context or {}).data
     total = sum(
-        (item.product.price * item.quantity for item in items),
+        (
+            item.product.price * item.quantity
+            for item in items
+            if is_customer_visible_product(item.product)
+        ),
         start=Decimal('0.00'),
     )
     return {'id': cart.id, 'items': item_data, 'total': format(total, '.2f')}

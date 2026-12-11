@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../../context/AuthContext";
@@ -9,6 +9,7 @@ import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import LoadingSpinner from "../../components/common/LoadingSpinner";
 import { notifyError, notifySuccess } from "../../utils/notifications.js";
+import { claimEffectNotification } from "../../utils/notificationEffectGuard.js";
 
 import "./AdminLogin.css";
 
@@ -25,6 +26,7 @@ export default function AdminLogin() {
         sessionStorage.removeItem("auth_expired_message");
         return message;
     });
+    const sessionNotificationRef = useRef("");
 
     useEffect(() => {
         if (!authLoading && isAuthenticated && user?.role === "admin") {
@@ -33,7 +35,9 @@ export default function AdminLogin() {
     }, [authLoading, isAuthenticated, navigate, user?.role]);
 
     useEffect(() => {
-        if (sessionMessage) notifyError(sessionMessage, { position: "top-center" });
+        if (claimEffectNotification(sessionNotificationRef, sessionMessage)) {
+            notifyError(sessionMessage, { position: "top-center", className: "auth-monochrome-toast" });
+        }
     }, [sessionMessage]);
 
     const handleChange = (event) => {
@@ -76,7 +80,7 @@ export default function AdminLogin() {
                 !response.tokens?.access ||
                 !response.tokens?.refresh
             ) {
-                notifyError(response?.message || "Unable to verify administrator access.", { position: "top-center" });
+                notifyError(response?.message || "Unable to verify administrator access.", { position: "top-center", className: "auth-monochrome-toast" });
                 return;
             }
 
@@ -95,16 +99,16 @@ export default function AdminLogin() {
                 );
                 setErrors(fieldErrors);
                 if (!fieldErrors.email && !fieldErrors.password) {
-                    notifyError(responseData.message || "Admin login failed. Please try again.", { position: "top-center" });
+                    notifyError(responseData.message || "Admin login failed. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
                 }
             } else if (!error.response) {
-                notifyError("Unable to connect. Check your connection and try again.", { position: "top-center" });
+                notifyError("Unable to connect. Check your connection and try again.", { position: "top-center", className: "auth-monochrome-toast" });
             } else {
                 notifyError(
                     responseData?.message ||
                     responseData?.detail ||
                     "Admin login failed. Please try again.",
-                    { position: "top-center" },
+                    { position: "top-center", className: "auth-monochrome-toast" },
                 );
             }
         } finally {
@@ -118,6 +122,7 @@ export default function AdminLogin() {
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Administrator sign in"
             subtitle="Use your administrator account to continue."
         >

@@ -3,6 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthContext";
 import { WishlistContext } from "./WishlistContext.js";
 import { getAuthSessionVersion } from "../services/authSession.js";
+import {
+    getWishlistItemsAfterCartAddition,
+    subscribeToCartProductAdded,
+} from "../utils/cartWishlistSync.js";
 import { notifyError, notifySuccess } from "../utils/notifications.js";
 import {
     addWishlistItem as addWishlistItemRequest,
@@ -111,6 +115,40 @@ export function WishlistProvider({ children }) {
             if (activeSession.current === sessionKey) activeSession.current = null;
         };
     }, [sessionKey, loadWishlist]);
+
+    useEffect(() => {
+        if (!sessionKey) return undefined;
+
+        return subscribeToCartProductAdded((event) => {
+            const { productId, sessionKey: eventSessionKey } = event.detail || {};
+            if (
+                activeSession.current !== sessionKey
+                || eventSessionKey !== sessionKey
+                || !Number.isSafeInteger(Number(productId))
+                || Number(productId) < 1
+            ) return;
+
+            requestVersion.current += 1;
+            setItemsState((current) => (
+                current.sessionKey === sessionKey
+                    ? {
+                        sessionKey,
+                        items: getWishlistItemsAfterCartAddition(
+                            current.items,
+                            productId,
+                            sessionKey,
+                            eventSessionKey,
+                        ),
+                    }
+                    : current
+            ));
+            setLoadState((current) => (
+                current.sessionKey === sessionKey
+                    ? { sessionKey, loading: false }
+                    : current
+            ));
+        });
+    }, [sessionKey]);
 
     const runMutation = useCallback(async (itemId, request, updateItems) => {
         if (

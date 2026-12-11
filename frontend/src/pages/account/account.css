@@ -590,3 +590,354 @@
         width: 100%;
     }
 }
+
+/* Neutral monochrome theme for the customer Profile and Saved Addresses pages. */
+.account-profile-page .account-eyebrow,
+.account-addresses-page .account-eyebrow,
+.account-profile-page .account-details > a,
+.account-profile-page .account-back,
+.account-profile-page .security-form-links button,
+.account-profile-page .profile-image-cancel,
+.account-profile-page .profile-image-remove,
+.account-addresses-page .address-actions button,
+.account-addresses-page .address-actions .address-delete {
+    color: #222;
+}
+
+.account-profile-page .account-card,
+.account-addresses-page .account-card {
+    border-color: #dedede;
+    background: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .05);
+}
+
+.account-profile-page .profile-image-avatar {
+    border-color: #d5d5d5;
+    background: #f5f5f5;
+    color: #555;
+}
+
+.account-profile-page .account-button,
+.account-addresses-page .account-button,
+.account-profile-page .custom-button.button-primary,
+.account-profile-page .custom-button.button-secondary,
+.account-addresses-page .custom-button.button-primary,
+.account-addresses-page .custom-button.button-secondary {
+    border: 1px solid #111;
+    background: #111;
+    color: #fff;
+}
+
+.account-profile-page .custom-button.button-outline,
+.account-addresses-page .custom-button.button-outline {
+    border-color: #111;
+    background: #fff;
+    color: #222;
+}
+
+.account-profile-page .account-button:hover,
+.account-addresses-page .account-button:hover,
+.account-profile-page .custom-button.button-primary:hover:not(:disabled),
+.account-profile-page .custom-button.button-secondary:hover:not(:disabled),
+.account-addresses-page .custom-button.button-primary:hover:not(:disabled),
+.account-addresses-page .custom-button.button-secondary:hover:not(:disabled) {
+    border-color: #333;
+    background: #333;
+    color: #fff;
+}
+
+.account-profile-page .custom-button.button-outline:hover:not(:disabled),
+.account-addresses-page .custom-button.button-outline:hover:not(:disabled) {
+    border-color: #777;
+    background: #f2f2f2;
+    color: #111;
+}
+
+.account-profile-page .account-button-secondary,
+.account-addresses-page .account-button-secondary {
+    border-color: #bdbdbd;
+    background: #fff;
+    color: #222;
+}
+
+.account-profile-page .account-button-secondary:hover,
+.account-addresses-page .account-button-secondary:hover {
+    border-color: #777;
+    background: #f2f2f2;
+    color: #111;
+}
+
+.account-profile-page .custom-button:disabled,
+.account-addresses-page .custom-button:disabled,
+.account-profile-page .account-button:disabled,
+.account-addresses-page .account-button:disabled {
+    border-color: #d0d0d0;
+    background: #e8e8e8;
+    color: #666;
+    opacity: 1;
+    cursor: not-allowed;
+}
+
+.account-profile-page .custom-button:focus-visible,
+.account-addresses-page .custom-button:focus-visible,
+.account-profile-page .account-button:focus-visible,
+.account-addresses-page .account-button:focus-visible,
+.account-profile-page .profile-image-actions button:focus-visible,
+.account-addresses-page .address-actions button:focus-visible,
+.account-profile-page .security-form-links button:focus-visible {
+    outline: 2px solid #111;
+    outline-offset: 3px;
+}
+
+.account-profile-page .account-alert,
+.account-profile-page .account-success,
+.account-addresses-page .account-alert,
+.account-addresses-page .account-success {
+    border: 1px solid #d0d0d0;
+    background: #f4f4f4;
+    color: #222;
+}
+
+.account-profile-page .account-form label,
+.account-profile-page .address-fields label,
+.account-addresses-page .account-form label,
+.account-addresses-page .address-fields label,
+.account-profile-page .input-field-label,
+.account-profile-page .input-label {
+    color: #222;
+}
+
+.account-profile-page .required-mark,
+.account-addresses-page .required-mark {
+    color: #555;
+}
+
+.account-profile-page .account-form input,
+.account-profile-page .address-fields input,
+.account-profile-page .address-fields select,
+.account-addresses-page .account-form input,
+.account-addresses-page .address-fields input,
+.account-addresses-page .address-fields select,
+.account-profile-page .input-field,
+.account-profile-page .form-input {
+    border-color: #c8c8c8;
+    background: #fff;
+    color: #222;
+}
+
+.account-profile-page .account-form input:focus,
+.account-profile-page .address-fields input:focus,
+.account-profile-page .address-fields select:focus,
+.account-addresses-page .account-form input:focus,
+.account-addresses-page .address-fields input:focus,
+.account-addresses-page .address-fields select:focus,
+.account-profile-page .input-field:focus,
+.account-profile-page .form-input:focus {
+    border-color: #111;
+    box-shadow: 0 0 0 3px rgba(0, 0, 0, .1);
+    outline: none;
+}
+
+.account-profile-page .account-form input:disabled,
+.account-profile-page .input-field:disabled,
+.account-addresses-page .account-form input:disabled {
+    border-color: #ddd;
+    background: #f1f1f1;
+    color: #666;
+}
+
+.account-profile-page .input-field-error,
+.account-profile-page .form-input.input-error {
+    border-color: #666;
+    background: #f8f8f8;
+}
+
+.account-profile-page .input-error-message,
+.account-profile-page .error-message {
+    color: #444;
+}
+
+.account-profile-page .password-toggle,
+.account-profile-page .password-toggle:hover {
+    color: #555;
+}
+
+.account-profile-page .password-toggle:focus-visible {
+    outline: 2px solid #111;
+}
+
+.account-addresses-page .default-badge {
+    border: 1px solid #d0d0d0;
+    background: #f2f2f2;
+    color: #222;
+}
+
+.account-addresses-page .address-actions button:hover:not(:disabled),
+.account-profile-page .security-form-links button:hover:not(:disabled),
+.account-profile-page .profile-image-actions button:hover:not(:disabled) {
+    color: #000;
+    text-decoration: underline;
+}
+
+.account-addresses-page .address-actions button:disabled,
+.account-profile-page .profile-image-actions button:disabled,
+.account-profile-page .security-form-links button:disabled {
+    color: #888;
+    cursor: not-allowed;
+}
+
+.account-section-switcher {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: -10px 0 24px;
+    border-bottom: 1px solid #dedede;
+}
+
+.account-section-switcher button {
+    min-height: 42px;
+    padding: 0 12px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: #555;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.account-section-switcher button[aria-pressed="true"] {
+    border-bottom-color: #111;
+    color: #111;
+}
+
+.account-profile-page .account-section-switcher button:hover {
+    color: #000;
+}
+
+.account-section-switcher button:focus-visible,
+.account-security-back:focus-visible {
+    outline: 2px solid #111;
+    outline-offset: 3px;
+}
+
+.account-profile-page .account-security-view[hidden] {
+    display: none;
+}
+
+.account-profile-page .account-security-view .account-security {
+    margin-top: 0;
+}
+
+.account-profile-page .account-security-back {
+    margin-bottom: 12px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+@media (max-width: 480px) {
+    .account-section-switcher {
+        gap: 0;
+        margin-top: -4px;
+    }
+
+    .account-section-switcher button {
+        flex: 1 1 auto;
+        padding-inline: 8px;
+        font-size: 14px;
+    }
+}
+
+/* Monochrome theme for the standalone Edit Profile form only. */
+.account-form-page .account-eyebrow,
+.account-form-page .account-back {
+    color: #222;
+}
+
+.account-form-page .account-card {
+    border-color: #dedede;
+    background: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .05);
+}
+
+.account-form-page .account-alert {
+    border: 1px solid #d0d0d0;
+    background: #f4f4f4;
+    color: #222;
+}
+
+.account-form-page .account-form label,
+.account-form-page .account-form small {
+    color: #444;
+}
+
+.account-form-page .account-form input {
+    border-color: #c8c8c8;
+    background: #fff;
+    color: #222;
+}
+
+.account-form-page .account-form input::placeholder {
+    color: #777;
+    opacity: 1;
+}
+
+.account-form-page .account-form input:focus {
+    border-color: #111;
+    box-shadow: 0 0 0 3px rgba(0, 0, 0, .1);
+    outline: none;
+}
+
+.account-form-page .account-form input:disabled {
+    border-color: #ddd;
+    background: #f1f1f1;
+    color: #666;
+}
+
+.account-form-page .account-button,
+.account-form-page .custom-button.button-primary,
+.account-form-page .custom-button.button-secondary {
+    border: 1px solid #111;
+    background: #111;
+    color: #fff;
+}
+
+.account-form-page .account-button:hover,
+.account-form-page .custom-button.button-primary:hover:not(:disabled),
+.account-form-page .custom-button.button-secondary:hover:not(:disabled) {
+    border-color: #333;
+    background: #333;
+    color: #fff;
+}
+
+.account-form-page .account-button-secondary {
+    border-color: #bdbdbd;
+    background: #fff;
+    color: #222;
+}
+
+.account-form-page .account-button-secondary:hover {
+    border-color: #777;
+    background: #f2f2f2;
+    color: #111;
+}
+
+.account-form-page .custom-button:disabled,
+.account-form-page .account-button:disabled {
+    border-color: #d0d0d0;
+    background: #e8e8e8;
+    color: #666;
+    opacity: 1;
+    cursor: not-allowed;
+}
+
+.account-form-page .custom-button:focus-visible,
+.account-form-page .account-button:focus-visible,
+.account-form-page .account-back:focus-visible {
+    outline: 2px solid #111;
+    outline-offset: 3px;
+}

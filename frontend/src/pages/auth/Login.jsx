@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { loginUser } from "../../services/authService";
@@ -11,6 +11,7 @@ import PasswordField from "../../components/common/PasswordField";
 import Button from "../../components/common/Button";
 import FeedbackMessage from "../../components/common/FeedbackMessage";
 import { notifyError, notifySuccess } from "../../utils/notifications.js";
+import { claimEffectNotification } from "../../utils/notificationEffectGuard.js";
 
 import "./Login.css";
 
@@ -25,6 +26,7 @@ const Login = () => {
         sessionStorage.removeItem("auth_expired_message");
         return message;
     });
+    const sessionNotificationRef = useRef("");
 
     const [formData, setFormData] = useState({
         email: "",
@@ -97,10 +99,10 @@ const Login = () => {
                 const fieldErrors = responseData.errors;
                 setErrors(fieldErrors);
                 if (!fieldErrors.email && !fieldErrors.password) {
-                    notifyError(responseData.message || "Login failed. Please try again.", { position: "top-center" });
+                    notifyError(responseData.message || "Login failed. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
                 }
             } else {
-                notifyError(responseData?.message || "Login failed. Please try again.", { position: "top-center" });
+                notifyError(responseData?.message || "Login failed. Please try again.", { position: "top-center", className: "auth-monochrome-toast" });
             }
         } finally {
             setLoading(false);
@@ -108,11 +110,14 @@ const Login = () => {
     };
 
     useEffect(() => {
-        if (sessionMessage) notifyError(sessionMessage, { position: "top-center" });
+        if (claimEffectNotification(sessionNotificationRef, sessionMessage)) {
+            notifyError(sessionMessage, { position: "top-center", className: "auth-monochrome-toast" });
+        }
     }, [sessionMessage]);
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Welcome Back"
             subtitle="Login to your IDL Furniture & Decor account"
         >

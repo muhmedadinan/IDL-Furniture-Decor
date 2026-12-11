@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Pencil, Plus, Search, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
 import FeedbackMessage from "../../components/common/FeedbackMessage";
 import { notifyError, notifySuccess } from "../../utils/notifications.js";
-import { getCategoryStatusChange } from "../../utils/categoryStatus.js";
 import {
     createAdminCategory,
     deleteAdminCategory,
@@ -43,6 +42,7 @@ export default function AdminCategories() {
     const [editCategoryId, setEditCategoryId] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [statusTarget, setStatusTarget] = useState(null);
+    const [statusPending, setStatusPending] = useState(false);
     const [deleteError, setDeleteError] = useState("");
     const [editLoading, setEditLoading] = useState(false);
     const [editLoadError, setEditLoadError] = useState("");
@@ -74,7 +74,7 @@ export default function AdminCategories() {
     const isDialogOpen = categoryDialogMode !== null;
 
     const closeCategoryDialog = () => {
-        if (submittingRef.current) return;
+        if (submittingRef.current || statusPending) return;
         editRequestIdRef.current += 1;
         setCategoryDialogMode(null);
         setEditCategoryId(null);
@@ -89,8 +89,8 @@ export default function AdminCategories() {
 
     useEffect(() => {
         closeDialogRef.current = closeCategoryDialog;
-        submittingRef.current = formSubmitting;
-    }, [formSubmitting]);
+        if (!statusPending) submittingRef.current = formSubmitting;
+    }, [formSubmitting, statusPending]);
 
     useEffect(() => {
         if (!isDialogOpen) return undefined;
@@ -257,28 +257,34 @@ export default function AdminCategories() {
     };
 
     const handleCategoryStatusChange = async () => {
-        if (!statusTarget || submittingRef.current) return;
+        if (!statusTarget || statusPending || submittingRef.current) return;
 
-        const category = statusTarget;
-        const statusChange = getCategoryStatusChange(category.is_active, category.name);
-        const nextIsActive = statusChange.nextIsActive;
+        const nextIsActive = !statusTarget.is_active;
         submittingRef.current = true;
-        setFormSubmitting(true);
+        setStatusPending(true);
         try {
-            const response = await setAdminCategoryActive(category.id, nextIsActive);
-            if (!response?.success || response.category?.is_active !== nextIsActive) {
+            const response = await setAdminCategoryActive(statusTarget.id, nextIsActive);
+            if (
+                !response?.success
+                || response.category?.id !== statusTarget.id
+                || response.category?.is_active !== nextIsActive
+            ) {
                 throw new Error(response?.message || "The category status could not be updated.");
             }
 
+            setCategories((current) => current.map((category) => (
+                category.id === response.category.id
+                    ? { ...category, is_active: response.category.is_active }
+                    : category
+            )));
             setCategoryDialogMode(null);
             setStatusTarget(null);
-            notifySuccess(response.message || statusChange.success);
-            setReloadKey((key) => key + 1);
+            notifySuccess(`Category ${nextIsActive ? "activated" : "deactivated"} successfully.`);
         } catch (requestError) {
             notifyError(getApiError(requestError));
         } finally {
-            setFormSubmitting(false);
             submittingRef.current = false;
+            setStatusPending(false);
         }
     };
 
@@ -520,35 +526,37 @@ export default function AdminCategories() {
                                                 : "—"}
                                         </td>
                                         <td className="admin-category-actions">
-                                            <button
-                                                type="button"
-                                                className="admin-category-status-action"
-                                                onClick={() => openStatusDialog(category)}
-                                                disabled={loading || formSubmitting}
-                                                aria-label={`${category.is_active ? "Deactivate" : "Activate"} ${category.name || "category"}`}
-                                            >
-                                                {category.is_active
-                                                    ? <><ToggleLeft size={15} aria-hidden="true" /><span>Deactivate</span></>
-                                                    : <><ToggleRight size={15} aria-hidden="true" /><span>Activate</span></>}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="admin-category-edit-button"
-                                                onClick={() => openEditDialog(category.id)}
-                                                aria-label={`Edit ${category.name || "category"}`}
-                                            >
-                                                <Pencil size={15} aria-hidden="true" />
-                                                <span>Edit</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="admin-category-delete-button"
-                                                onClick={() => openDeleteDialog(category)}
-                                                aria-label={`Delete ${category.name || "category"}`}
-                                            >
-                                                <Trash2 size={15} aria-hidden="true" />
-                                                <span>Delete</span>
-                                            </button>
+                                            <div className="admin-category-action-group">
+                                                <button
+                                                    type="button"
+                                                    className="admin-category-status-action"
+                                                    onClick={() => openStatusDialog(category)}
+                                                    disabled={loading || statusPending}
+                                                    aria-label={`${category.is_active ? "Deactivate" : "Activate"} ${category.name || "category"}`}
+                                                >
+                                                    {category.is_active
+                                                        ? <><ToggleLeft size={14} aria-hidden="true" /><span>Deactivate</span></>
+                                                        : <><ToggleRight size={14} aria-hidden="true" /><span>Activate</span></>}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="admin-category-edit-button"
+                                                    onClick={() => openEditDialog(category.id)}
+                                                    aria-label={`Edit ${category.name || "category"}`}
+                                                >
+                                                    <Pencil size={14} aria-hidden="true" />
+                                                    <span>Edit</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="admin-category-delete-button"
+                                                    onClick={() => openDeleteDialog(category)}
+                                                    aria-label={`Delete ${category.name || "category"}`}
+                                                >
+                                                    <Trash2 size={14} aria-hidden="true" />
+                                                    <span>Delete</span>
+                                                </button>
+                                            </div>
                                         </td>
                                     </tr>
                                 ))}
@@ -606,17 +614,23 @@ export default function AdminCategories() {
                             type="button"
                             className="admin-category-dialog-close"
                             onClick={closeCategoryDialog}
-                            disabled={formSubmitting}
+                            disabled={formSubmitting || statusPending}
                             aria-label={`Close ${isDeleting ? "delete confirmation" : isChangingStatus ? "status confirmation" : isEditing ? "edit" : "create"} category dialog`}
                         >
                             <X size={18} aria-hidden="true" />
                         </button>
                         <h2 id="admin-category-dialog-title">
-                            {isDeleting ? "Delete Category?" : isChangingStatus ? getCategoryStatusChange(statusTarget?.is_active, statusTarget?.name).title : isEditing ? "Edit Category" : "Add Category"}
+                            {isDeleting
+                                ? "Delete Category?"
+                                : isChangingStatus
+                                    ? `${statusTarget?.is_active ? "Deactivate" : "Activate"} Category?`
+                                    : isEditing ? "Edit Category" : "Add Category"}
                         </h2>
                         <p id="admin-category-dialog-description">
                             {isChangingStatus
-                                ? getCategoryStatusChange(statusTarget?.is_active, statusTarget?.name || "this category").confirmation
+                                ? statusTarget?.is_active
+                                    ? `Deactivate “${statusTarget?.name || "this category"}”? Products will remain unchanged and will not be visible to customers while the category is inactive.`
+                                    : `Activate “${statusTarget?.name || "this category"}”? Its eligible published products can become visible to customers again.`
                                 : isDeleting
                                 ? `Delete “${deleteTarget?.name || "this category"}”? It will be removed from the category list. This action can’t be undone from this page.`
                                 : isEditing
@@ -624,12 +638,27 @@ export default function AdminCategories() {
                                     : "Enter a name and optional description for this store category."}
                         </p>
                         {isChangingStatus ? (
-                            <div className="admin-category-form-actions">
-                                <button type="button" className="admin-category-form-cancel" onClick={closeCategoryDialog} disabled={formSubmitting}>Cancel</button>
-                                <button type="button" className="admin-category-form-submit" onClick={handleCategoryStatusChange} disabled={formSubmitting}>
-                                    {formSubmitting ? "Updating..." : (statusTarget?.is_active ? "Deactivate category" : "Activate category")}
-                                </button>
-                            </div>
+                            <>
+                                {statusPending && <p className="admin-category-form-state" role="status">Updating category status…</p>}
+                                <div className="admin-category-form-actions">
+                                    <button
+                                        type="button"
+                                        className="admin-category-form-cancel"
+                                        onClick={closeCategoryDialog}
+                                        disabled={statusPending}
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="admin-category-form-submit"
+                                        onClick={handleCategoryStatusChange}
+                                        disabled={statusPending}
+                                    >
+                                        {statusPending ? "Updating…" : statusTarget?.is_active ? "Deactivate category" : "Activate category"}
+                                    </button>
+                                </div>
+                            </>
                         ) : isDeleting ? (
                             <>
                                 {deleteError && <p className="admin-category-form-error" role="alert">{deleteError}</p>}

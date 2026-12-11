@@ -74,6 +74,214 @@
     font-size: 24px;
   }
 }
+
+/* Opt-in black-and-white theme for customer Login, Registration, and Admin Login. */
+.auth-layout--monochrome {
+  background: #ffffff;
+  color: #000000;
+}
+
+.auth-layout--monochrome .auth-brand,
+.auth-layout--monochrome .auth-content {
+  background: #ffffff;
+}
+
+.auth-layout--monochrome .auth-logo,
+.auth-layout--monochrome .auth-card h1 {
+  color: #000000;
+}
+
+.auth-layout--monochrome .auth-logo:focus-visible {
+  outline: 2px solid #000000;
+  outline-offset: 4px;
+}
+
+.auth-layout--monochrome .auth-card {
+  border: 1px solid #dedede;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, .06);
+}
+
+.auth-layout--monochrome .auth-subtitle,
+.auth-layout--monochrome .register-link,
+.auth-layout--monochrome .admin-login-customer-link,
+.auth-layout--monochrome .terms-label,
+.auth-layout--monochrome .admin-login-label {
+  color: #555555;
+}
+
+.auth-layout--monochrome .input-field-label,
+.auth-layout--monochrome .input-label {
+  color: #222222;
+}
+
+.auth-layout--monochrome .required-mark {
+  color: #555555;
+}
+
+.auth-layout--monochrome .input-field,
+.auth-layout--monochrome .password-input-wrapper .form-input {
+  border-color: #c8c8c8;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #000000;
+}
+
+.auth-layout--monochrome .input-field::placeholder,
+.auth-layout--monochrome .form-input::placeholder {
+  color: #777777;
+  opacity: 1;
+}
+
+.auth-layout--monochrome .input-field:hover:not(:disabled),
+.auth-layout--monochrome .password-input-wrapper .form-input:hover:not(:disabled) {
+  border-color: #777777;
+}
+
+.auth-layout--monochrome .input-field:focus,
+.auth-layout--monochrome .password-input-wrapper .form-input:focus {
+  border-color: #000000;
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, .1);
+  outline: none;
+}
+
+.auth-layout--monochrome .input-field:disabled,
+.auth-layout--monochrome .password-input-wrapper .form-input:disabled {
+  border-color: #dddddd;
+  background: #f1f1f1;
+  color: #666666;
+}
+
+.auth-layout--monochrome .input-field-error,
+.auth-layout--monochrome .form-input.input-error {
+  border-color: #666666;
+  background: #fafafa;
+}
+
+.auth-layout--monochrome .input-error-message,
+.auth-layout--monochrome .error-message,
+.auth-layout--monochrome .field-error {
+  color: #444444;
+}
+
+.auth-layout--monochrome .form-error,
+.auth-layout--monochrome .admin-login-error {
+  border: 1px solid #d0d0d0;
+  background: #f4f4f4;
+  color: #222222;
+}
+
+.auth-layout--monochrome .form-success {
+  border: 1px solid #d0d0d0;
+  background: #f4f4f4;
+  color: #222222;
+}
+
+.auth-layout--monochrome .password-toggle,
+.auth-layout--monochrome .password-toggle:hover {
+  color: #333333;
+}
+
+.auth-layout--monochrome .password-toggle:focus-visible {
+  outline: 2px solid #000000;
+  outline-offset: 3px;
+}
+
+.auth-layout--monochrome .terms-label input {
+  accent-color: #000000;
+}
+
+.auth-layout--monochrome .custom-button.button-primary,
+.auth-layout--monochrome .custom-button.button-secondary,
+.auth-layout--monochrome .custom-button.button-outline {
+  border: 1px solid #000000;
+  border-radius: 5px;
+  background: #000000;
+  color: #ffffff;
+}
+
+.auth-layout--monochrome .custom-button.button-primary:hover:not(:disabled),
+.auth-layout--monochrome .custom-button.button-secondary:hover:not(:disabled),
+.auth-layout--monochrome .custom-button.button-outline:hover:not(:disabled) {
+  border-color: #333333;
+  background: #333333;
+  color: #ffffff;
+}
+
+.auth-layout--monochrome .custom-button:active:not(:disabled) {
+  background: #111111;
+}
+
+.auth-layout--monochrome .custom-button:disabled {
+  border-color: #d0d0d0;
+  background: #e8e8e8;
+  color: #666666;
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.auth-layout--monochrome .custom-button:focus-visible {
+  outline: 2px solid #000000;
+  outline-offset: 3px;
+}
+
+.auth-layout--monochrome .login-options a,
+.auth-layout--monochrome .register-link a,
+.auth-layout--monochrome .admin-login-customer-link a,
+.auth-layout--monochrome .terms-label a {
+  color: #111111;
+  text-decoration-color: #777777;
+  text-underline-offset: 3px;
+}
+
+.auth-layout--monochrome .login-options a:hover,
+.auth-layout--monochrome .register-link a:hover,
+.auth-layout--monochrome .admin-login-customer-link a:hover,
+.auth-layout--monochrome .terms-label a:hover {
+  color: #000000;
+  text-decoration: underline;
+}
+
+.auth-layout--monochrome .login-options a:focus-visible,
+.auth-layout--monochrome .register-link a:focus-visible,
+.auth-layout--monochrome .admin-login-customer-link a:focus-visible,
+.auth-layout--monochrome .terms-label a:focus-visible {
+  outline: 2px solid #000000;
+  outline-offset: 3px;
+}
+
+.auth-layout--monochrome .password-reset-back,
+.auth-layout--monochrome .password-reset-resend,
+.auth-layout--monochrome .password-reset-hint {
+  color: #555555;
+}
+
+.auth-layout--monochrome .password-reset-back a,
+.auth-layout--monochrome .password-reset-state a,
+.auth-layout--monochrome .password-reset-resend button {
+  color: #111111;
+  text-decoration-color: #777777;
+  text-underline-offset: 3px;
+}
+
+.auth-layout--monochrome .password-reset-back a:hover,
+.auth-layout--monochrome .password-reset-state a:hover,
+.auth-layout--monochrome .password-reset-resend button:hover:not(:disabled) {
+  color: #000000;
+  text-decoration: underline;
+}
+
+.auth-layout--monochrome .password-reset-back a:focus-visible,
+.auth-layout--monochrome .password-reset-state a:focus-visible,
+.auth-layout--monochrome .password-reset-resend button:focus-visible {
+  outline: 2px solid #000000;
+  outline-offset: 3px;
+}
+
+.auth-layout--monochrome .password-reset-resend button:disabled {
+  color: #777777;
+}
 .auth-footer-text {
   margin-top: 22px;
   text-align: center;

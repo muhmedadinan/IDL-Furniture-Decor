@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
     ChevronLeft,
     ChevronRight,
@@ -21,6 +21,10 @@ import { addAvailableProductToCart } from "../../utils/cartWishlistSync.js";
 import { getProductDetailsNavigationState } from "../../utils/productNavigation.js";
 import { toggleWishlistItem } from "../../utils/wishlistToggle.js";
 import { getLowStockWarning } from "../../utils/customerStockMessage.js";
+import {
+    getCategoryIdFromSearchParams,
+    updateCategorySearchParams,
+} from "../../utils/customerCategoryNavigation.js";
 
 import "./ProductListing.css";
 
@@ -241,22 +245,36 @@ function ProductCard({ product, failedImages, onImageError }) {
 }
 
 function ProductListing() {
+    const [searchParams, setSearchParams] = useSearchParams();
+    const location = useLocation();
+    const locationKey = location.key;
     const [searchInput, setSearchInput] = useState("");
     const [appliedSearch, setAppliedSearch] = useState("");
     const appliedSearchRef = useRef("");
-    const [category, setCategory] = useState("");
+    const category = getCategoryIdFromSearchParams(searchParams);
     const [categoryOptions, setCategoryOptions] = useState([]);
     const [categoryLoadAttempt, setCategoryLoadAttempt] = useState(0);
     const [settledCategoryLoadAttempt, setSettledCategoryLoadAttempt] = useState(-1);
     const [categoryError, setCategoryError] = useState("");
     const categoryLoading = categoryLoadAttempt !== settledCategoryLoadAttempt;
     const [sort, setSort] = useState("");
+    const [filtersOpen, setFiltersOpen] = useState(false);
     const [minimumDraft, setMinimumDraft] = useState("");
     const [maximumDraft, setMaximumDraft] = useState("");
     const [minimumPrice, setMinimumPrice] = useState("");
     const [maximumPrice, setMaximumPrice] = useState("");
     const [priceErrors, setPriceErrors] = useState({});
-    const [page, setPage] = useState(1);
+    const [pageState, setPageState] = useState(() => ({ locationKey, page: 1 }));
+    const page = pageState.locationKey === locationKey ? pageState.page : 1;
+    const setPage = useCallback((nextPage) => {
+        setPageState((current) => {
+            const currentPage = current.locationKey === locationKey ? current.page : 1;
+            return {
+                locationKey,
+                page: typeof nextPage === "function" ? nextPage(currentPage) : nextPage,
+            };
+        });
+    }, [locationKey]);
     const [result, setResult] = useState(null);
     const [settledRequestKey, setSettledRequestKey] = useState("");
     const [error, setError] = useState("");
@@ -267,6 +285,12 @@ function ProductListing() {
         page, appliedSearch, category, minimumPrice, maximumPrice, sort, retryVersion,
     ]);
     const loading = settledRequestKey !== requestKey;
+
+    const changeCategory = useCallback((categoryId) => {
+        const normalizedCategoryId = String(categoryId || "");
+        setPage(1);
+        setSearchParams((current) => updateCategorySearchParams(current, normalizedCategoryId));
+    }, [setPage, setSearchParams]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -300,7 +324,7 @@ function ProductListing() {
         }, SEARCH_DEBOUNCE_MS);
 
         return () => window.clearTimeout(timer);
-    }, [searchInput]);
+    }, [searchInput, setPage]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -329,8 +353,7 @@ function ProductListing() {
                 if (currentRequestId !== requestId.current || controller.signal.aborted) return;
                 const backendCategoryError = requestError.response?.data?.errors?.category;
                 if (backendCategoryError) {
-                    setCategory("");
-                    setPage(1);
+                    changeCategory("");
                 }
                 setError(getErrorMessage(requestError));
             })
@@ -341,7 +364,7 @@ function ProductListing() {
             });
 
         return () => controller.abort();
-    }, [page, appliedSearch, category, minimumPrice, maximumPrice, sort, retryVersion, requestKey]);
+    }, [page, appliedSearch, category, minimumPrice, maximumPrice, sort, retryVersion, requestKey, changeCategory]);
 
     const activeFilters = useMemo(() => Boolean(
         appliedSearch || category || sort || minimumPrice || maximumPrice,
@@ -352,7 +375,7 @@ function ProductListing() {
         appliedSearchRef.current = "";
         setAppliedSearch("");
         setPage(1);
-    }, []);
+    }, [setPage]);
 
     const handlePriceApply = (event) => {
         event.preventDefault();
@@ -369,7 +392,7 @@ function ProductListing() {
         setSearchInput("");
         appliedSearchRef.current = "";
         setAppliedSearch("");
-        setCategory("");
+        changeCategory("");
         setSort("");
         setMinimumDraft("");
         setMaximumDraft("");
@@ -379,9 +402,11 @@ function ProductListing() {
         setPage(1);
     };
 
+    const selectedCategory = categoryOptions.find((option) => String(option.id) === category);
+
     const handleImageError = useCallback((key) => {
         setFailedImages((current) => new Set(current).add(key));
-    }, []);
+    }, [setFailedImages]);
 
     const products = result?.products || [];
     const currentPage = Number(result?.page) || page;
@@ -397,9 +422,14 @@ function ProductListing() {
                     <p className="customer-shop-eyebrow">IDL FURNITURE & DECOR</p>
                     <h1>Shop furniture</h1>
                     <p>Explore furniture for a more considered home.</p>
+                    {selectedCategory && (
+                        <p className="customer-shop-selected-category">
+                            Category: <strong>{selectedCategory.name}</strong>
+                        </p>
+                    )}
                 </section>
 
-                <section className="customer-shop-toolbar" aria-label="Search and sort products">
+                <section className="customer-shop-toolbar" aria-label="Product search, filters and sorting">
                     <label className="customer-shop-search">
                         <Search aria-hidden="true" />
                         <span className="sr-only">Search products</span>
@@ -407,7 +437,7 @@ function ProductListing() {
                             type="search"
                             value={searchInput}
                             onChange={(event) => setSearchInput(event.target.value)}
-                            placeholder="Search furniture"
+                            placeholder="Search products"
                             autoComplete="off"
                         />
                         {searchInput && (
@@ -416,6 +446,18 @@ function ProductListing() {
                             </button>
                         )}
                     </label>
+
+                    <button
+                        type="button"
+                        className="customer-shop-filter-toggle"
+                        aria-expanded={filtersOpen}
+                        aria-controls="customer-shop-filter-panel"
+                        onClick={() => setFiltersOpen((open) => !open)}
+                    >
+                        <SlidersHorizontal aria-hidden="true" />
+                        <span>Filter</span>
+                        {activeFilters && <span className="customer-shop-filter-count" aria-label="Filters active">•</span>}
+                    </button>
 
                     <label className="customer-shop-sort">
                         <span>Sort by</span>
@@ -431,7 +473,12 @@ function ProductListing() {
                     </label>
                 </section>
 
-                <section className="customer-shop-filter-panel" aria-label="Product filters">
+                <section
+                    id="customer-shop-filter-panel"
+                    className="customer-shop-filter-panel"
+                    aria-label="Product filters"
+                    hidden={!filtersOpen}
+                >
                     <div className="customer-shop-filter-title">
                         <SlidersHorizontal aria-hidden="true" />
                         <h2>Filter products</h2>
@@ -440,7 +487,29 @@ function ProductListing() {
                                 Clear filters
                             </button>
                         )}
+                        <button
+                            type="button"
+                            className="customer-shop-filter-close"
+                            onClick={() => setFiltersOpen(false)}
+                            aria-label="Close filters"
+                        >
+                            <X aria-hidden="true" />
+                            <span>Close</span>
+                        </button>
                     </div>
+
+                    <label className="customer-shop-sort customer-shop-sort-mobile">
+                        <span>Sort by</span>
+                        <select
+                            value={sort}
+                            onChange={(event) => { setSort(event.target.value); setPage(1); }}
+                        >
+                            <option value="">Recommended</option>
+                            {SORT_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>{option.label}</option>
+                            ))}
+                        </select>
+                    </label>
 
                     <div className="customer-shop-filters">
                         <label>
@@ -448,7 +517,7 @@ function ProductListing() {
                             <select
                                 value={category}
                                 disabled={categoryLoading}
-                                onChange={(event) => { setCategory(event.target.value); setPage(1); }}
+                                onChange={(event) => changeCategory(event.target.value)}
                             >
                                 <option value="">
                                     {categoryLoading ? "Loading categories..." : "All available categories"}

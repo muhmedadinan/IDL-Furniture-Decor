@@ -12,10 +12,14 @@ import {
     X,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import FeedbackMessage from "../../components/common/FeedbackMessage";
-import { notifyError } from "../../utils/notifications.js";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 import { getAdminCategories } from "../../services/adminCategoryService";
 import { deleteAdminProduct, getAdminProducts } from "../../services/adminProductService";
+import AdminProductStockSummary from "./AdminProductStockSummary.jsx";
+import {
+    notifyProductCreationOutcome,
+    notifyProductDeletionOutcome,
+} from "./adminProductNotifications.js";
 import "./AdminProducts.css";
 
 function getApiError(error, fallback) {
@@ -77,6 +81,7 @@ export default function AdminProducts() {
     const [categoryReloadKey, setCategoryReloadKey] = useState(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [totalStock, setTotalStock] = useState(null);
     const [searchInput, setSearchInput] = useState("");
     const [searchTerm, setSearchTerm] = useState("");
     const [category, setCategory] = useState("");
@@ -94,12 +99,17 @@ export default function AdminProducts() {
     const deleteInProgressRef = useRef(false);
     const productsHeadingRef = useRef(null);
     const focusHeadingAfterCloseRef = useRef(false);
-    const [successMessage, setSuccessMessage] = useState(
-        () => location.state?.successMessage || "",
-    );
+    const successNotificationHandledRef = useRef(false);
 
     useEffect(() => {
-        if (!location.state?.successMessage) return;
+        const message = location.state?.successMessage;
+        if (!message) return;
+        notifyProductCreationOutcome({
+            success: true,
+            message,
+            successHandledRef: successNotificationHandledRef,
+            notify: notifySuccess,
+        });
         navigate(location.pathname, { replace: true, state: null });
     }, [location.pathname, location.state, navigate]);
 
@@ -203,12 +213,14 @@ export default function AdminProducts() {
                     || !Number.isInteger(response.page) || response.page < 1
                     || !Number.isInteger(response.page_size) || response.page_size < 1
                     || !Number.isInteger(response.total_pages) || response.total_pages < 1
+                    || !Number.isSafeInteger(response.total_stock) || response.total_stock < 0
                 ) {
                     throw new Error("The product list returned invalid pagination data.");
                 }
 
                 if (active) {
                     setProducts(response.products);
+                    setTotalStock(response.total_stock);
                     setPagination({
                         count: response.count,
                         page: response.page,
@@ -274,7 +286,12 @@ export default function AdminProducts() {
             const deletedName = deleteTarget.name;
             setDeleteTarget(null);
             setDeleteError("");
-            setSuccessMessage(response.message || `“${deletedName}” was deleted.`);
+            notifyProductDeletionOutcome({
+                success: true,
+                message: response.message || `“${deletedName}” was deleted.`,
+                notifySuccess,
+                notifyError,
+            });
             focusHeadingAfterCloseRef.current = true;
 
             if (products.length === 1 && page > 1) {
@@ -286,7 +303,12 @@ export default function AdminProducts() {
             if (requestError.response?.status === 404) {
                 setDeleteTarget(null);
                 setDeleteError("");
-                setSuccessMessage("This product no longer exists. The product list has been refreshed.");
+                notifyProductDeletionOutcome({
+                    success: true,
+                    message: "This product no longer exists. The product list has been refreshed.",
+                    notifySuccess,
+                    notifyError,
+                });
                 focusHeadingAfterCloseRef.current = true;
                 if (products.length === 1 && page > 1) {
                     setPage((currentPage) => Math.max(1, currentPage - 1));
@@ -295,7 +317,12 @@ export default function AdminProducts() {
                 }
             } else {
                 setDeleteError("");
-                notifyError(getApiError(requestError, "The product could not be deleted. Please try again."));
+                notifyProductDeletionOutcome({
+                    success: false,
+                    message: getApiError(requestError, "The product could not be deleted. Please try again."),
+                    notifySuccess,
+                    notifyError,
+                });
             }
         } finally {
             setDeleting(false);
@@ -334,15 +361,6 @@ export default function AdminProducts() {
                     <span>Add Product</span>
                 </Link>
             </div>
-
-            <FeedbackMessage
-                as="div"
-                type="success"
-                message={successMessage}
-                className="admin-products-success"
-                onDismiss={() => setSuccessMessage("")}
-                dismissible
-            />
 
             <div className="admin-products-toolbar" role="search">
                 <div className="admin-products-filter-field admin-products-search-group">
@@ -436,6 +454,8 @@ export default function AdminProducts() {
                     </button>
                 </div>
             )}
+
+            <AdminProductStockSummary totalStock={totalStock} loading={loading} error={error} />
 
             <div className="admin-products-count" aria-live="polite">
                 {pagination ? `${pagination.count} ${pagination.count === 1 ? "product" : "products"}` : ""}

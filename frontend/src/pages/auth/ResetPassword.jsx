@@ -65,7 +65,7 @@ function ResetPassword() {
                 });
                 setErrors(validationErrors);
             } else {
-                notifyError(data?.message || "Password reset failed. Please verify your code and try again.", { position: "top-center" });
+                notifyError(data?.message || "Password reset failed. Please verify your code and try again.", { position: "top-center", className: "auth-monochrome-toast" });
             }
         } finally {
             setLoading(false);
@@ -74,6 +74,7 @@ function ResetPassword() {
 
     return (
         <AuthLayout
+            theme="monochrome"
             title="Set a New Password"
             subtitle="Choose a new password for your account."
         >

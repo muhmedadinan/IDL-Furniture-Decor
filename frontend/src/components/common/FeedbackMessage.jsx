@@ -6,6 +6,7 @@ import {
     shouldAutoDismissMessage,
 } from "../../utils/feedbackMessages.js";
 import { notifySuccess } from "../../utils/notifications.js";
+import { claimEffectNotification } from "../../utils/notificationEffectGuard.js";
 
 function FeedbackMessage({
     type,
@@ -17,6 +18,7 @@ function FeedbackMessage({
     autoDismiss = true,
 }) {
     const messageVersion = useRef(0);
+    const notifiedSuccessRef = useRef("");
     const dismissMessage = useEffectEvent(() => onDismiss?.());
     const shouldAutoDismiss = autoDismiss && shouldAutoDismissMessage(type, message, onDismiss);
 
@@ -33,7 +35,7 @@ function FeedbackMessage({
     }, [message, shouldAutoDismiss, type]);
 
     useEffect(() => {
-        if (type !== "success" || !message) return;
+        if (!claimEffectNotification(notifiedSuccessRef, type === "success" ? message : "")) return;
         notifySuccess(message, {
             position: className.includes("form-success") ? "top-center" : "top-right",
         });

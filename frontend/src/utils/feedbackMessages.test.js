@@ -35,13 +35,13 @@ describe("transient success message timing", () => {
         assert.equal(shouldAutoDismissMessage("success", "Saved.", dismiss), true);
     });
 
-    test("uses a five second dismissal timeout", () => {
+    test("uses the shared success notification dismissal timeout", () => {
         const timers = createFakeTimers();
         let dismissals = 0;
         scheduleSuccessDismissal(() => { dismissals += 1; }, timers);
 
-        assert.equal([...timers.timers.values()][0].delay, 5000);
-        assert.equal(SUCCESS_MESSAGE_DURATION_MS, 5000);
+        assert.equal([...timers.timers.values()][0].delay, 3000);
+        assert.equal(SUCCESS_MESSAGE_DURATION_MS, 3000);
         timers.fire(1);
         assert.equal(dismissals, 1);
     });

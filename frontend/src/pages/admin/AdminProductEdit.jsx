@@ -589,6 +589,7 @@ export default function AdminProductEdit() {
         imageOperationLockRef.current = true;
         setDeletePending(true);
         setImageOperationError("");
+        setNotice("");
 
         try {
             const response = await deleteAdminProductImage(productId, confirmDialog.imageId);
@@ -620,6 +621,7 @@ export default function AdminProductEdit() {
 
     const refreshImageList = async () => {
         setImageOperationError("");
+        setNotice("");
         const refreshed = await refreshImages();
         if (refreshed) setNotice("Product images refreshed.");
     };
@@ -782,7 +784,8 @@ export default function AdminProductEdit() {
             });
         }
 
-        setNotice(`${createdImages.length} product image${createdImages.length === 1 ? "" : "s"} uploaded successfully.`);
+        const uploadNotice = `${createdImages.length} product image${createdImages.length === 1 ? "" : "s"} uploaded successfully.`;
+        let selectedPrimary = false;
         if (attempt.deferredPrimaryLocalId) {
             const target = createdPairs.find((pair) => pair.localId === attempt.deferredPrimaryLocalId);
             if (target?.serverImage?.id) {
@@ -791,15 +794,16 @@ export default function AdminProductEdit() {
                     if (!response?.success) throw new Error(response?.message || "Primary image could not be changed.");
                     setPrimaryRetryImageId(null);
                     setPrimaryRetryError("");
+                    selectedPrimary = true;
                     const primaryRefresh = await refreshImages();
                     if (!primaryRefresh) setPrimaryRetryError("Primary image was updated, but the image list could not be refreshed.");
-                    else setNotice("Images uploaded and the selected image is now primary.");
                 } catch (error) {
                     setPrimaryRetryImageId(target.serverImage.id);
                     setPrimaryRetryError(getApiError(error, "Images uploaded, but the selected primary image could not be set."));
                 }
             }
         }
+        setNotice(selectedPrimary ? "Images uploaded and the selected image is now primary." : uploadNotice);
     };
 
     const handleUploadPendingImages = async () => {
@@ -813,6 +817,7 @@ export default function AdminProductEdit() {
         const attempt = makeUploadAttempt(pendingImages);
         uploadLockRef.current = true;
         setUploading(true);
+        setNotice("");
         setUploadError("");
         setUploadRetryBlocked(false);
         setUploadAttempt(attempt);
@@ -830,6 +835,7 @@ export default function AdminProductEdit() {
         if (!uploadAttempt || uploadLockRef.current || uploadRetryBlocked) return;
         uploadLockRef.current = true;
         setUploading(true);
+        setNotice("");
         setUploadError("");
 
         try {
@@ -868,6 +874,7 @@ export default function AdminProductEdit() {
         if (!uploadAttempt || uploadLockRef.current) return;
         uploadLockRef.current = true;
         setUploading(true);
+        setNotice("");
         setUploadError("");
 
         try {
@@ -914,6 +921,7 @@ export default function AdminProductEdit() {
         if (!primaryRetryImageId || imageOperationLockRef.current) return;
         imageOperationLockRef.current = true;
         setImageOperationId(primaryRetryImageId);
+        setNotice("");
         setPrimaryRetryError("");
         try {
             const response = await updateAdminProductImage(productId, primaryRetryImageId, { is_primary: true });
@@ -1177,8 +1185,6 @@ export default function AdminProductEdit() {
                         <button type="button" onClick={refreshImageList} disabled={imageRefreshing}>Retry image refresh</button>
                     </div>
                 )}
-                <FeedbackMessage as="div" type="success" message={notice} className="admin-product-edit-notice" onDismiss={() => setNotice("")} />
-
                 {images.length === 0 ? (
                     <div className="admin-product-edit-empty-images">No product images are currently attached.</div>
                 ) : (

@@ -13,7 +13,7 @@ from .cart_serializers import (
     serialize_cart,
 )
 from .constants import MAX_CART_ITEM_QUANTITY
-from .models import Cart, CartItem, Product
+from .models import Cart, CartItem, Product, WishlistItem
 
 
 def _error(message, errors=None, http_status=status.HTTP_400_BAD_REQUEST):
@@ -117,6 +117,11 @@ class CustomerCartItemCreateAPIView(APIView):
                         product=product,
                         quantity=final_quantity,
                     )
+
+                WishlistItem.objects.filter(
+                    wishlist__customer=request.user,
+                    product=product,
+                ).delete()
         except IntegrityError:
             return _error(
                 'The cart changed concurrently. Please retry the request.',

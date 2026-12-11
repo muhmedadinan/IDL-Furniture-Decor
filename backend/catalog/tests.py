@@ -756,11 +756,67 @@ class CartAPITests(TestCase):
 
     def test_adding_existing_product_increments_quantity_without_duplicate(self):
         self.assertEqual(self.add_item(quantity=2).status_code, 200)
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        WishlistItem.objects.create(wishlist=wishlist, product=self.product)
         response = self.add_item(quantity=3)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(CartItem.objects.filter(cart__customer=self.customer).count(), 1)
         self.assertEqual(response.data['cart']['items'][0]['quantity'], 5)
+        self.assertFalse(WishlistItem.objects.filter(
+            wishlist=wishlist,
+            product=self.product,
+        ).exists())
+
+    def test_successful_add_removes_only_the_current_customers_matching_wishlist_item(self):
+        customer_wishlist = Wishlist.objects.create(customer=self.customer)
+        other_wishlist = Wishlist.objects.create(customer=self.other_customer)
+        another_product = Product.objects.create(
+            name='Another Cart API Product',
+            price=Decimal('20.00'),
+            category=self.category,
+            stock_quantity=3,
+            is_published=True,
+        )
+        matching_item = WishlistItem.objects.create(
+            wishlist=customer_wishlist,
+            product=self.product,
+        )
+        other_customer_item = WishlistItem.objects.create(
+            wishlist=other_wishlist,
+            product=self.product,
+        )
+        unrelated_item = WishlistItem.objects.create(
+            wishlist=customer_wishlist,
+            product=another_product,
+        )
+
+        response = self.add_item()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.assertTrue(CartItem.objects.filter(
+            cart__customer=self.customer,
+            product=self.product,
+        ).exists())
+        self.assertFalse(WishlistItem.objects.filter(pk=matching_item.pk).exists())
+        self.assertTrue(WishlistItem.objects.filter(pk=other_customer_item.pk).exists())
+        self.assertTrue(WishlistItem.objects.filter(pk=unrelated_item.pk).exists())
+
+    def test_failed_add_keeps_the_customers_wishlist_item(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        item = WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+        self.product.stock_quantity = 0
+        self.product.save(update_fields=['stock_quantity'])
+
+        response = self.add_item()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(WishlistItem.objects.filter(pk=item.pk).exists())
+        self.assertFalse(CartItem.objects.filter(
+            cart__customer=self.customer,
+            product=self.product,
+        ).exists())
 
     def test_add_validates_resulting_quantity_against_maximum_and_stock(self):
         self.assertEqual(self.add_item(quantity=6).status_code, 200)
@@ -1609,10 +1665,68 @@ class AdminProductListAPITests(TestCase):
         returned_ids = {item['id'] for item in response.data['products']}
         self.assertEqual(returned_ids, {published.id, unpublished.id})
         self.assertEqual(response.data['message'], 'Products retrieved successfully.')
+        self.assertEqual(response.data['total_stock'], 0)
 
     def test_unauthenticated_and_customer_access_are_rejected(self):
-        self.assertEqual(APIClient().get(self.url).status_code, 401)
-        self.assertEqual(self.customer_client.get(self.url).status_code, 403)
+        anonymous = APIClient().get(self.url)
+        customer = self.customer_client.get(self.url)
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertEqual(customer.status_code, 403)
+        self.assertNotIn('total_stock', anonymous.data)
+        self.assertNotIn('total_stock', customer.data)
+
+    def test_total_stock_sums_non_deleted_products_across_pages_and_ignores_list_filters(self):
+        products = [
+            self.make_product(
+                f'Stock Product {index}',
+                stock_quantity=index + 1,
+                is_published=index % 2 == 0,
+            )
+            for index in range(12)
+        ]
+        deleted = self.make_product('Deleted Stock Product', stock_quantity=1000)
+        deleted.delete()
+
+        response = self.admin_client.get(self.url, {
+            'page': 2,
+            'page_size': 3,
+            'is_published': 'true',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['page'], 2)
+        self.assertEqual(response.data['total_stock'], sum(
+            product.stock_quantity for product in products
+        ))
+
+    def test_total_stock_updates_after_product_soft_deletion(self):
+        product = self.make_product('Stock To Delete', stock_quantity=8)
+        self.make_product('Stock To Keep', stock_quantity=3)
+
+        before = self.admin_client.get(self.url)
+        product.delete()
+        after = self.admin_client.get(self.url)
+
+        self.assertEqual(before.data['total_stock'], 11)
+        self.assertEqual(after.data['total_stock'], 3)
+
+    def test_total_stock_updates_after_product_stock_edit(self):
+        product = self.make_product('Stock To Edit', stock_quantity=4)
+        response = self.admin_client.patch(
+            f'{self.url}{product.pk}/',
+            {'stock_quantity': 15},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.admin_client.get(self.url).data['total_stock'], 15)
+
+    def test_empty_catalog_total_stock_is_zero(self):
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(response.data['total_stock'], 0)
 
     def test_soft_deleted_products_are_excluded(self):
         visible = self.make_product('Visible Product')
@@ -2352,6 +2466,30 @@ class AdminProductDetailUpdateAPITests(TestCase):
         self.assertEqual(response.data['product']['stock_quantity'], 7)
         self.assertTrue(response.data['product']['is_published'])
 
+    def test_partial_update_does_not_require_reuploading_existing_images(self):
+        with tempfile.TemporaryDirectory() as media_root, override_settings(
+            MEDIA_ROOT=media_root,
+            STORAGES=LOCAL_TEST_STORAGES,
+        ):
+            existing_image = ProductImage.objects.create(
+                product=self.product,
+                image=ProductImageSerializerTests.make_image('existing.jpg'),
+                is_primary=True,
+            )
+            stored_name = existing_image.image.name
+
+            response = self.admin_client.patch(
+                self.detail_url(), {'description': 'Updated without image upload'}, format='json',
+            )
+
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data['product']['description'], 'Updated without image upload')
+            self.assertEqual(
+                [image['id'] for image in response.data['product']['images']],
+                [existing_image.pk],
+            )
+            self.assertTrue(existing_image.image.storage.exists(stored_name))
+
     def test_patch_uses_unicode_name_validation_and_accepts_malayalam(self):
         for name in ('മരം കൊണ്ടുള്ള കസേര', 'Wooden Chair - Premium', 'Chair 2026'):
             response = self.admin_client.patch(
@@ -2495,15 +2633,18 @@ class AdminProductImageDeleteAPITests(TestCase):
         )
         self.assertEqual(response.data['image']['promoted_primary_image_id'], self.secondary.pk)
 
-    def test_deleting_only_image_leaves_product_without_images_or_primary(self):
+    def test_deleting_only_image_is_rejected_until_replacement_is_uploaded(self):
         self.secondary.delete()
         self.third.delete()
+        stored_name = self.primary.image.name
+        storage = self.primary.image.storage
 
         response = self.delete_committed(self.url(image_id=self.primary.pk))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(ProductImage.objects.filter(product=self.product).exists())
-        self.assertFalse(ProductImage.objects.filter(product=self.product, is_primary=True).exists())
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('image', response.data['errors'])
+        self.assertTrue(ProductImage.objects.filter(pk=self.primary.pk).exists())
+        self.assertTrue(storage.exists(stored_name))
 
     def test_product_with_no_images_returns_404_for_image_id(self):
         self.primary.delete()
@@ -2884,6 +3025,36 @@ class AdminProductImageUploadAPITests(TestCase):
         self.assertEqual(len(response.data['images']), 1)
         self.assertFalse(response.data['images'][0]['is_primary'])
 
+    def test_replacement_upload_succeeds_before_old_image_is_removed(self):
+        existing = ProductImage.objects.create(
+            product=self.product,
+            image=self.make_upload('original.jpg'),
+            is_primary=True,
+        )
+        old_name = existing.image.name
+        old_storage = existing.image.storage
+
+        uploaded = self.post_files(
+            [self.make_upload('replacement.png', 'PNG')],
+            [{'alt_text': 'Replacement', 'sort_order': 0}],
+        )
+
+        self.assertEqual(uploaded.status_code, 201, uploaded.data)
+        replacement_id = uploaded.data['images'][0]['id']
+        self.assertTrue(old_storage.exists(old_name))
+        self.assertTrue(ProductImage.objects.filter(pk=existing.pk).exists())
+
+        with self.captureOnCommitCallbacks(execute=True):
+            deleted = self.admin_client.delete(
+                f'/api/admin/products/{self.product.pk}/images/{existing.pk}/',
+            )
+
+        self.assertEqual(deleted.status_code, 200, deleted.data)
+        replacement = ProductImage.objects.get(pk=replacement_id)
+        self.assertTrue(replacement.is_primary)
+        self.assertFalse(ProductImage.objects.filter(pk=existing.pk).exists())
+        self.assertFalse(old_storage.exists(old_name))
+
     def test_permissions_and_missing_or_soft_deleted_product(self):
         self.assertEqual(
             self.post_files([self.make_upload('auth.jpg')], client=APIClient()).status_code,
@@ -3263,6 +3434,14 @@ class AdminProductCreateAPITests(TestCase):
     url = '/api/admin/products/'
 
     def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
         self.admin = User.objects.create_user(
             username='product-create-admin', email='product-create-admin@example.com',
             password='AdminPassword123!', role='admin',
@@ -3288,12 +3467,20 @@ class AdminProductCreateAPITests(TestCase):
         data.update(overrides)
         return data
 
+    def post_product(self, data=None, files=None, metadata=None, client=None):
+        if files is None:
+            files = [ProductImageModelTests.make_image('create-product.jpg')]
+        payload = {**(data or self.data()), 'images': files}
+        if metadata is not None:
+            payload['metadata'] = json.dumps(metadata)
+        return (client or self.admin_client).post(self.url, payload, format='multipart')
+
     def test_permissions_require_an_active_admin(self):
         self.assertEqual(APIClient().post(self.url, self.data(), format='json').status_code, 401)
         self.assertEqual(self.customer_client.post(self.url, self.data(), format='json').status_code, 403)
 
     def test_admin_creates_product_and_response_matches_list_structure(self):
-        response = self.admin_client.post(self.url, self.data(), format='json')
+        response = self.post_product()
 
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.data['success'])
@@ -3302,15 +3489,71 @@ class AdminProductCreateAPITests(TestCase):
         self.assertFalse(product.is_published)
         self.assertEqual(response.data['product']['id'], product.id)
         self.assertEqual(response.data['product']['category']['id'], self.category.id)
-        self.assertEqual(response.data['product']['images'], [])
+        self.assertEqual(len(response.data['product']['images']), 1)
         self.assertEqual(response.data['product']['stock_quantity'], 5)
         self.assertEqual(response.data['product']['maximum_quantity_per_customer'], 99)
+
+    def test_product_creation_requires_at_least_one_image(self):
+        response = self.post_product(files=[])
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('images', response.data['errors'])
+        self.assertFalse(Product.objects.exists())
+
+    def test_admin_creates_product_with_multiple_valid_images(self):
+        response = self.post_product(
+            files=[
+                ProductImageModelTests.make_image('first.jpg'),
+                ProductImageModelTests.make_image('second.png', image_format='PNG'),
+            ],
+            metadata=[
+                {'alt_text': 'First view', 'sort_order': 1, 'is_primary': False},
+                {'alt_text': 'Second view', 'sort_order': 0, 'is_primary': True},
+            ],
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(len(response.data['product']['images']), 2)
+        self.assertEqual(
+            [image['alt_text'] for image in response.data['product']['images']],
+            ['Second view', 'First view'],
+        )
+        self.assertEqual(ProductImage.objects.count(), 2)
+
+    def test_invalid_image_does_not_create_product_record(self):
+        gif_data = BytesIO()
+        Image.new('RGB', (120, 120), color='gray').save(gif_data, format='GIF')
+        invalid_image = SimpleUploadedFile(
+            'invalid.gif', gif_data.getvalue(), content_type='image/gif',
+        )
+
+        response = self.post_product(files=[
+            ProductImageModelTests.make_image('valid-first.jpg'),
+            invalid_image,
+        ])
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('images', response.data['errors'])
+        self.assertFalse(Product.objects.exists())
+        self.assertEqual(sum(len(files) for _, _, files in os.walk(self.media_directory.name)), 0)
+
+    def test_image_persistence_failure_rolls_back_product_and_stored_files(self):
+        with patch.object(ProductImage, 'save_base', side_effect=IntegrityError('simulated failure')):
+            response = self.post_product()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(ProductImage.objects.exists())
+        self.assertEqual(sum(len(files) for _, _, files in os.walk(self.media_directory.name)), 0)
 
     def test_admin_can_create_product_with_custom_maximum_quantity(self):
         response = self.admin_client.post(
             self.url,
-            self.data(maximum_quantity_per_customer=3),
-            format='json',
+            {
+                **self.data(maximum_quantity_per_customer=3),
+                'images': [ProductImageModelTests.make_image('limited.jpg')],
+            },
+            format='multipart',
         )
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['product']['maximum_quantity_per_customer'], 3)
@@ -3322,12 +3565,16 @@ class AdminProductCreateAPITests(TestCase):
     def test_publication_flag_and_model_stock_default_are_preserved(self):
         published = self.admin_client.post(
             self.url,
-            self.data(name='Published Table', is_published=True),
-            format='json',
+            {
+                **self.data(name='Published Table', is_published=True),
+                'images': [ProductImageModelTests.make_image('published.jpg')],
+            },
+            format='multipart',
         )
         default_stock_data = self.data(name='Default Stock Table')
         del default_stock_data['stock_quantity']
-        default_stock = self.admin_client.post(self.url, default_stock_data, format='json')
+        default_stock_data['images'] = [ProductImageModelTests.make_image('default-stock.jpg')]
+        default_stock = self.admin_client.post(self.url, default_stock_data, format='multipart')
 
         self.assertEqual(published.status_code, 201)
         self.assertTrue(published.data['product']['is_published'])
@@ -3335,7 +3582,7 @@ class AdminProductCreateAPITests(TestCase):
         self.assertEqual(default_stock.data['product']['stock_quantity'], 0)
 
     def test_created_product_appears_in_admin_list_and_category_is_protected(self):
-        created = self.admin_client.post(self.url, self.data(), format='json')
+        created = self.post_product()
         listed = self.admin_client.get(self.url)
 
         self.assertEqual(created.status_code, 201)
@@ -3355,37 +3602,35 @@ class AdminProductCreateAPITests(TestCase):
             data = self.data()
             del data[removed]
             with self.subTest(missing=field):
-                response = self.admin_client.post(self.url, data, format='json')
+                response = self.post_product(data)
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(field, response.data['errors'])
 
         for name in ('', '   '):
-            response = self.admin_client.post(self.url, self.data(name=name), format='json')
+            response = self.post_product(self.data(name=name))
             self.assertEqual(response.status_code, 400)
             self.assertIn('name', response.data['errors'])
 
         response = self.admin_client.post(
-            self.url, self.data(name='---??,,,..@!%&*'), format='json',
+            self.url,
+            {**self.data(name='---??,,,..@!%&*'), 'images': [ProductImageModelTests.make_image('invalid-name.jpg')]},
+            format='multipart',
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn('name', response.data['errors'])
 
         for price in ('0.00', '-1.00', '1.001'):
-            response = self.admin_client.post(self.url, self.data(price=price), format='json')
+            response = self.post_product(self.data(price=price))
             self.assertEqual(response.status_code, 400)
             self.assertIn('price', response.data['errors'])
 
-        response = self.admin_client.post(self.url, self.data(stock_quantity=-1), format='json')
+        response = self.post_product(self.data(stock_quantity=-1))
         self.assertEqual(response.status_code, 400)
         self.assertIn('stock_quantity', response.data['errors'])
 
         for value in (0, -1, 100, 'not-an-integer'):
             with self.subTest(maximum_quantity_per_customer=value):
-                response = self.admin_client.post(
-                    self.url,
-                    self.data(maximum_quantity_per_customer=value),
-                    format='json',
-                )
+                response = self.post_product(self.data(maximum_quantity_per_customer=value))
                 self.assertEqual(response.status_code, 400)
                 self.assertIn('maximum_quantity_per_customer', response.data['errors'])
 
@@ -3394,24 +3639,18 @@ class AdminProductCreateAPITests(TestCase):
         deleted = Category.objects.create(name='Deleted Product Category')
         deleted.delete()
         for category_id in (inactive.pk, deleted.pk, 999999):
-            response = self.admin_client.post(
-                self.url, self.data(category=category_id), format='json',
-            )
+            response = self.post_product(self.data(category=category_id))
             self.assertEqual(response.status_code, 400)
             self.assertIn('category', response.data['errors'])
 
-        self.admin_client.post(self.url, self.data(), format='json')
-        duplicate = self.admin_client.post(
-            self.url, self.data(name='  sOLID oAK tABLE  '), format='json',
-        )
+        self.post_product(self.data())
+        duplicate = self.post_product(self.data(name='  sOLID oAK tABLE  '))
         self.assertEqual(duplicate.status_code, 400)
         self.assertIn('name', duplicate.data['errors'])
 
     def test_protected_fields_cannot_be_controlled_by_client(self):
         for field, value in (('slug', 'client-slug'), ('is_deleted', True)):
-            response = self.admin_client.post(
-                self.url, self.data(**{field: value}), format='json',
-            )
+            response = self.post_product(self.data(**{field: value}))
             self.assertEqual(response.status_code, 400)
             self.assertIn(field, response.data['errors'])
         self.assertFalse(Product.objects.exists())
@@ -3671,7 +3910,7 @@ class AdminCategoryAPITests(TestCase):
         self.assertEqual(response.data['category']['name'], 'Modern Living Room')
         self.assertEqual(response.data['category']['slug'], 'modern-living-room')
 
-    def test_admin_can_activate_and_deactivate_category_without_changing_products(self):
+    def test_admin_can_activate_and_deactivate_category_without_changing_product_data(self):
         category = Category.objects.create(name='Status Category')
         product = Product.objects.create(
             name='Status Category Product',
@@ -3682,33 +3921,34 @@ class AdminCategoryAPITests(TestCase):
         )
         detail_url = f'{self.list_url}{category.pk}/'
 
-        deactivate = self.admin_client.patch(
+        deactivated = self.admin_client.patch(
             detail_url,
             {'is_active': False},
             format='json',
         )
         product.refresh_from_db()
         category.refresh_from_db()
-        self.assertEqual(deactivate.status_code, 200)
-        self.assertFalse(deactivate.data['category']['is_active'])
+        self.assertEqual(deactivated.status_code, 200)
+        self.assertFalse(deactivated.data['category']['is_active'])
         self.assertFalse(category.is_deleted)
         self.assertTrue(product.is_published)
         self.assertEqual(product.stock_quantity, 7)
 
-        activate = self.admin_client.patch(
+        activated = self.admin_client.patch(
             detail_url,
             {'is_active': True},
             format='json',
         )
         category.refresh_from_db()
-        self.assertEqual(activate.status_code, 200)
+        self.assertEqual(activated.status_code, 200)
         self.assertTrue(category.is_active)
         self.assertFalse(category.is_deleted)
 
-    def test_category_status_patch_requires_admin_and_valid_boolean(self):
+    def test_category_status_patch_is_admin_only_and_validates_boolean(self):
         category = Category.objects.create(name='Status Permission Category')
         detail_url = f'{self.list_url}{category.pk}/'
-        unauthenticated = APIClient().patch(
+
+        anonymous = APIClient().patch(
             detail_url,
             {'is_active': False},
             format='json',
@@ -3724,19 +3964,26 @@ class AdminCategoryAPITests(TestCase):
             format='json',
         )
 
-        self.assertEqual(unauthenticated.status_code, 401)
+        self.assertEqual(anonymous.status_code, 401)
         self.assertEqual(customer.status_code, 403)
         self.assertEqual(invalid.status_code, 400)
         category.refresh_from_db()
         self.assertTrue(category.is_active)
 
-    def test_category_deactivation_hides_products_from_customer_apis_and_reactivation_restores_eligible_products(self):
+    def test_category_status_controls_customer_visibility_and_reactivation(self):
         category = Category.objects.create(name='Visibility Category')
         product = Product.objects.create(
             name='Visibility Category Product',
             price=Decimal('250.00'),
             category=category,
             stock_quantity=4,
+            is_published=True,
+        )
+        related = Product.objects.create(
+            name='Related Visibility Product',
+            price=Decimal('80.00'),
+            category=category,
+            stock_quantity=3,
             is_published=True,
         )
         unpublished = Product.objects.create(
@@ -3746,17 +3993,20 @@ class AdminCategoryAPITests(TestCase):
             stock_quantity=4,
             is_published=False,
         )
-        admin_category_url = f'{self.list_url}{category.pk}/'
-        customer_list_url = '/api/products/'
-        customer_detail_url = f'{customer_list_url}{product.slug}/'
-        customer_categories_url = '/api/products/categories/'
-
-        wishlist_add = self.customer_client.post(
+        self.customer_client.post(
+            '/api/cart/items/',
+            {'product_id': product.pk, 'quantity': 1},
+            format='json',
+        )
+        self.customer_client.post(
             '/api/wishlist/items/',
             {'product_id': product.pk},
             format='json',
         )
-        self.assertEqual(wishlist_add.status_code, 201)
+        admin_category_url = f'{self.list_url}{category.pk}/'
+        product_list_url = '/api/products/'
+        product_detail_url = f'{product_list_url}{product.slug}/'
+        category_list_url = '/api/products/categories/'
 
         deactivated = self.admin_client.patch(
             admin_category_url,
@@ -3770,32 +4020,39 @@ class AdminCategoryAPITests(TestCase):
         self.assertEqual(product.stock_quantity, 4)
         self.assertFalse(unpublished.is_published)
 
-        listed = self.customer_client.get(customer_list_url)
-        searched = self.customer_client.get(customer_list_url, {'search': 'Visibility Category Product'})
-        detail = self.customer_client.get(customer_detail_url)
-        categories = self.customer_client.get(customer_categories_url)
+        listing = self.customer_client.get(product_list_url)
+        search = self.customer_client.get(product_list_url, {'search': 'Visibility Category Product'})
+        detail = self.customer_client.get(product_detail_url)
+        categories = self.customer_client.get(category_list_url)
+        cart = self.customer_client.get('/api/cart/')
         cart_add = self.customer_client.post(
             '/api/cart/items/',
             {'product_id': product.pk, 'quantity': 1},
             format='json',
         )
-        wishlist_add_while_inactive = self.customer_client.post(
+        wishlist = self.customer_client.get('/api/wishlist/')
+        wishlist_add = self.customer_client.post(
             '/api/wishlist/items/',
             {'product_id': product.pk},
             format='json',
         )
-        wishlist_after_deactivation = self.customer_client.get('/api/wishlist/')
-        admin_products = self.admin_client.get('/api/admin/products/', {'search': 'Visibility Category Product'})
+        admin_products = self.admin_client.get(
+            '/api/admin/products/',
+            {'search': 'Visibility Category Product'},
+        )
 
-        self.assertNotIn(product.pk, {item['id'] for item in listed.data['products']})
-        self.assertEqual(searched.data['count'], 0)
+        self.assertNotIn(product.pk, {item['id'] for item in listing.data['products']})
+        self.assertEqual(search.data['count'], 0)
         self.assertEqual(detail.status_code, 404)
         self.assertNotIn(category.pk, {item['id'] for item in categories.data['categories']})
+        self.assertIsNone(cart.data['cart']['items'][0]['product'])
+        self.assertIsNone(cart.data['cart']['items'][0]['unit_price'])
+        self.assertIsNone(cart.data['cart']['items'][0]['item_subtotal'])
+        self.assertEqual(cart.data['cart']['total'], '0.00')
         self.assertEqual(cart_add.status_code, 400)
-        self.assertEqual(wishlist_add_while_inactive.status_code, 400)
-        hidden_wishlist_item = wishlist_after_deactivation.data['wishlist']['items'][0]
-        self.assertEqual(hidden_wishlist_item['availability'], 'unavailable')
-        self.assertIsNone(hidden_wishlist_item['product'])
+        self.assertEqual(wishlist.data['wishlist']['items'][0]['availability'], 'unavailable')
+        self.assertIsNone(wishlist.data['wishlist']['items'][0]['product'])
+        self.assertEqual(wishlist_add.status_code, 400)
         self.assertEqual(admin_products.status_code, 200)
         self.assertEqual(admin_products.data['count'], 1)
         self.assertEqual(admin_products.data['products'][0]['id'], product.pk)
@@ -3805,15 +4062,24 @@ class AdminCategoryAPITests(TestCase):
             {'is_active': True},
             format='json',
         )
-        visible_again = self.customer_client.get(customer_list_url, {'search': 'Visibility Category Product'})
-        visible_detail = self.customer_client.get(customer_detail_url)
-        visible_categories = self.customer_client.get(customer_categories_url)
+        visible_products = self.customer_client.get(
+            product_list_url,
+            {'search': 'Visibility Category Product'},
+        )
+        visible_detail = self.customer_client.get(product_detail_url)
+        visible_categories = self.customer_client.get(category_list_url)
+        visible_cart = self.customer_client.get('/api/cart/')
         visible_wishlist = self.customer_client.get('/api/wishlist/')
 
         self.assertEqual(activated.status_code, 200)
-        self.assertEqual(visible_again.data['count'], 1)
+        self.assertEqual(visible_products.data['count'], 1)
         self.assertEqual(visible_detail.status_code, 200)
+        self.assertEqual(
+            [item['id'] for item in visible_detail.data['related_products']],
+            [related.pk],
+        )
         self.assertIn(category.pk, {item['id'] for item in visible_categories.data['categories']})
+        self.assertIsNotNone(visible_cart.data['cart']['items'][0]['product'])
         self.assertEqual(visible_wishlist.data['wishlist']['items'][0]['availability'], 'in_stock')
         self.assertIsNotNone(visible_wishlist.data['wishlist']['items'][0]['product'])
         self.assertFalse(Product.objects.get(pk=unpublished.pk).is_published)
@@ -4027,6 +4293,17 @@ class CloudinaryProductImageWorkflowTests(TestCase):
         ))
         self.assertEqual(self.upload_mock.call_count, 1)
 
+        replacement_response = self.client.post(
+            f'/api/admin/products/{self.product.pk}/images/',
+            {
+                'images': [self.make_image()],
+                'metadata': json.dumps([{'alt_text': 'Replacement view', 'sort_order': 1}]),
+            },
+            format='multipart',
+        )
+        self.assertEqual(replacement_response.status_code, 201, replacement_response.data)
+        self.assertEqual(self.upload_mock.call_count, 2)
+
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
             deleted = self.client.delete(
                 f'/api/admin/products/{self.product.pk}/images/{image.pk}/'
@@ -4035,6 +4312,7 @@ class CloudinaryProductImageWorkflowTests(TestCase):
         self.assertEqual(deleted.status_code, 200, deleted.data)
         self.assertEqual(len(callbacks), 1)
         self.assertFalse(ProductImage.objects.filter(pk=image.pk).exists())
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 1)
         self.assertNotIn(public_id, self.remote_assets)
         self.assertEqual(self.destroy_mock.call_args.args[0], public_id)
         self.assertEqual(
