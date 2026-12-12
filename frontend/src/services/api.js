@@ -76,6 +76,7 @@ const isRefreshableEndpoint = (url, role) => {
         "accounts/verify-otp/",
         "accounts/resend-otp/",
         "accounts/login/",
+        "accounts/google-auth/",
         "accounts/forgot-password/",
         "accounts/verify-reset-otp/",
         "accounts/reset-password/",
@@ -99,6 +100,7 @@ const isProtectedEndpointForRole = (url, role) => {
             "accounts/addresses/",
             "accounts/change-email/",
             "accounts/verify-email-change/",
+            "accounts/google-link/",
         ].some((prefix) => url.startsWith(prefix));
     }
 

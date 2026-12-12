@@ -829,6 +829,14 @@
     margin-top: 0;
 }
 
+.account-profile-page .google-connection-card {
+    grid-column: 1 / -1;
+}
+
+.account-profile-page .google-connection-card .google-identity-button {
+    max-width: 360px;
+}
+
 .account-profile-page .account-security-back {
     margin-bottom: 12px;
     padding: 0;

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import Button from "../../components/common/Button";
 import FeedbackMessage from "../../components/common/FeedbackMessage";
-import { notifyError } from "../../utils/notifications.js";
 import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import { useAuth } from "../../context/AuthContext";
 import { changePassword, requestEmailChange, verifyEmailChange } from "../../services/accountService";
+import { connectGoogleAccount, getGoogleConnection, getGoogleLinkErrorMessage } from "../../services/authService";
+import GoogleIdentityButton from "../../components/common/GoogleIdentityButton";
+import { notifyError } from "../../utils/notifications.js";
 
 const initialPassword = { old_password: "", new_password: "", confirm_password: "" };
 
@@ -29,6 +31,9 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
     const [passwordData, setPasswordData] = useState(initialPassword);
     const [passwordLoading, setPasswordLoading] = useState(false);
     const [statusMessage, setStatusMessage] = useState(null);
+    const [googleConnected, setGoogleConnected] = useState(null);
+    const [googleLoading, setGoogleLoading] = useState(false);
+    const googleRequestInProgress = useRef(false);
     const emailVerificationInProgress = useRef(false);
     const passwordChangeInProgress = useRef(false);
 
@@ -39,6 +44,32 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
         }, 1000);
         return () => window.clearInterval(timer);
     }, [resendSeconds]);
+
+    useEffect(() => {
+        let active = true;
+        getGoogleConnection()
+            .then((response) => { if (active) setGoogleConnected(Boolean(response.connected)); })
+            .catch(() => { if (active) setGoogleConnected(false); });
+        return () => { active = false; };
+    }, []);
+
+    const handleGoogleLink = async (credential) => {
+        if (googleRequestInProgress.current) return;
+        googleRequestInProgress.current = true;
+        setGoogleLoading(true);
+        try {
+            const response = await connectGoogleAccount(credential);
+            setGoogleConnected(true);
+            setStatusMessage({ type: "success", text: response.message || "Google account connected successfully." });
+        } catch (error) {
+            const message = getGoogleLinkErrorMessage(error, "Could not connect the Google account. Please try again.");
+            setStatusMessage({ type: "error", text: message });
+            notifyError(message);
+        } finally {
+            googleRequestInProgress.current = false;
+            setGoogleLoading(false);
+        }
+    };
 
     const handleEmailRequest = async (event) => {
         event.preventDefault();
@@ -163,6 +194,23 @@ function AccountSecuritySettings({ currentEmail, onEmailChanged }) {
             )}
 
             <div className="account-security-grid">
+                <section className="account-card security-card google-connection-card">
+                    <h3>Connect Google</h3>
+                    {googleConnected === null ? (
+                        <p className="security-note">Checking connection status…</p>
+                    ) : googleConnected ? (
+                        <p className="security-note" role="status">A Google account is connected to your profile.</p>
+                    ) : (
+                        <>
+                            <p className="security-note">Connect a Google account to use it when signing in.</p>
+                            <GoogleIdentityButton
+                                onCredential={handleGoogleLink}
+                                onError={(message) => notifyError(message)}
+                                disabled={googleLoading || googleConnected === null}
+                            />
+                        </>
+                    )}
+                </section>
                 <section className="account-card security-card">
                     <h3>Change email</h3>
                     <p>Your current email is <strong>{currentEmail}</strong>.</p>

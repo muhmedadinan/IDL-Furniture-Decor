@@ -1,13 +1,15 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
 
-import { registerUser } from "../../services/authService";
+import { authenticateWithGoogle, getGoogleAuthenticationErrorMessage, registerUser } from "../../services/authService";
 
 import AuthLayout from "../../components/layout/AuthLayout";
 import InputField from "../../components/common/InputField";
 import PasswordField from "../../components/common/PasswordField";
 import Button from "../../components/common/Button";
 import { notifyError, notifySuccess } from "../../utils/notifications.js";
+import GoogleIdentityButton from "../../components/common/GoogleIdentityButton";
 
 
 import "./Register.css";
@@ -16,6 +18,7 @@ function Register() {
 
     // Navigation hook: must be inside the component
     const navigate = useNavigate();
+    const { login } = useAuth();
 
     // Registration form state
     const [formData, setFormData] = useState({
@@ -30,6 +33,31 @@ function Register() {
     const [errors, setErrors] = useState({});
     const [loading, setLoading] = useState(false);
     const registrationInProgress = useRef(false);
+    const [googleLoading, setGoogleLoading] = useState(false);
+    const googleRequestRef = useRef(false);
+
+    const handleGoogleCredential = async (credential) => {
+        if (googleRequestRef.current) return;
+        googleRequestRef.current = true;
+        setGoogleLoading(true);
+        try {
+            const response = await authenticateWithGoogle(credential);
+            if (response.requires_email_verification) {
+                sessionStorage.setItem("registration_email", response.email);
+                notifySuccess(response.message, { position: "top-center" });
+                navigate("/verify-otp", { replace: true });
+                return;
+            }
+            login(response.user, response.tokens);
+            notifySuccess(response.message || "Google sign-in successful.", { position: "top-center" });
+            navigate("/", { replace: true });
+        } catch (error) {
+            notifyError(getGoogleAuthenticationErrorMessage(error, "Google registration failed. Please try again or register with email and password."), { position: "top-center", className: "auth-monochrome-toast" });
+        } finally {
+            googleRequestRef.current = false;
+            setGoogleLoading(false);
+        }
+    };
 
     // Handle input changes
     const handleChange = (e) => {
@@ -112,6 +140,14 @@ function Register() {
             title="Create Account"
             subtitle="Create your IDL Furniture & Decor account"
         >
+            <div className="auth-google-section">
+                <GoogleIdentityButton
+                    onCredential={handleGoogleCredential}
+                    onError={(message) => notifyError(message, { position: "top-center", className: "auth-monochrome-toast" })}
+                    disabled={googleLoading}
+                />
+                <div className="auth-or-divider" aria-hidden="true">OR</div>
+            </div>
             <form onSubmit={handleSubmit}>
                 {errors.general && (
                     <p className="form-error" role="alert">

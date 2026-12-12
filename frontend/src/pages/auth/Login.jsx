@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
-import { loginUser } from "../../services/authService";
+import { authenticateWithGoogle, getGoogleAuthenticationErrorMessage, loginUser } from "../../services/authService";
 import { useAuth } from "../../context/AuthContext";
 import { getSafeLoginDestination } from "../../utils/loginRedirect.js";
 
@@ -12,6 +12,7 @@ import Button from "../../components/common/Button";
 import FeedbackMessage from "../../components/common/FeedbackMessage";
 import { notifyError, notifySuccess } from "../../utils/notifications.js";
 import { claimEffectNotification } from "../../utils/notificationEffectGuard.js";
+import GoogleIdentityButton from "../../components/common/GoogleIdentityButton";
 
 import "./Login.css";
 
@@ -36,6 +37,31 @@ const Login = () => {
     const [errors, setErrors] = useState({});
     const [loading, setLoading] = useState(false);
     const [successMessage, setSuccessMessage] = useState(location.state?.successMessage || "");
+    const [googleLoading, setGoogleLoading] = useState(false);
+    const googleRequestRef = useRef(false);
+
+    const handleGoogleCredential = async (credential) => {
+        if (googleRequestRef.current) return;
+        googleRequestRef.current = true;
+        setGoogleLoading(true);
+        try {
+            const response = await authenticateWithGoogle(credential);
+            if (response.requires_email_verification) {
+                sessionStorage.setItem("registration_email", response.email);
+                notifySuccess(response.message, { position: "top-center" });
+                navigate("/verify-otp", { replace: true });
+                return;
+            }
+            login(response.user, response.tokens);
+            notifySuccess(response.message || "Welcome back.", { position: "top-center" });
+            navigate(getSafeLoginDestination(location.state?.from), { replace: true });
+        } catch (error) {
+            notifyError(getGoogleAuthenticationErrorMessage(error, "Google sign-in failed. Please try again or use email and password."), { position: "top-center", className: "auth-monochrome-toast" });
+        } finally {
+            googleRequestRef.current = false;
+            setGoogleLoading(false);
+        }
+    };
 
     // Handle input changes
     const handleChange = (e) => {
@@ -121,6 +147,14 @@ const Login = () => {
             title="Welcome Back"
             subtitle="Login to your IDL Furniture & Decor account"
         >
+            <div className="auth-google-section">
+                <GoogleIdentityButton
+                    onCredential={handleGoogleCredential}
+                    onError={(message) => notifyError(message, { position: "top-center", className: "auth-monochrome-toast" })}
+                    disabled={googleLoading}
+                />
+                <div className="auth-or-divider" aria-hidden="true">OR</div>
+            </div>
             <form onSubmit={handleSubmit} noValidate>
 
                 <FeedbackMessage

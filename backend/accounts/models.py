@@ -16,6 +16,7 @@ class User(AbstractUser):
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='customer')
     is_blocked = models.BooleanField(default=False)
     profile_image = models.ImageField(upload_to='profile_images/', blank=True, null=True)
+    google_subject = models.CharField(max_length=255, unique=True, null=True, blank=True)
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username']

@@ -49,6 +49,12 @@ from django.contrib.auth import get_user_model, authenticate
 from rest_framework_simplejwt.tokens import RefreshToken
 from .serializers import CustomerLoginSerializer, AdminLoginSerializer
 import logging
+import re
+from uuid import uuid4
+from django.db import IntegrityError
+from rest_framework.throttling import ScopedRateThrottle
+from .services.google_identity import GoogleIdentityError, verify_google_credential
+from .serializers import GoogleCredentialSerializer
 logger = logging.getLogger(__name__)
 
 
@@ -420,6 +426,141 @@ class CustomerLoginAPIView(APIView):
                 "role": user.role
             }
         }, status=status.HTTP_200_OK)
+
+
+def _customer_auth_response(user, message="Login successful."):
+    refresh = RefreshToken.for_user(user)
+    return Response({
+        "success": True,
+        "message": message,
+        "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)},
+        "user": {
+            "id": user.id,
+            "full_name": f"{user.first_name} {user.last_name}".strip(),
+            "email": user.email,
+            "role": user.role,
+        },
+    }, status=status.HTTP_200_OK)
+
+
+def _split_google_name(full_name):
+    parts = full_name.split(maxsplit=1)
+    return (parts[0][:150], parts[1][:150] if len(parts) > 1 else "") if parts else ("", "")
+
+
+class GoogleAuthenticationAPIView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "google_auth"
+
+    def post(self, request):
+        serializer = GoogleCredentialSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response({"success": False, "message": "Invalid input.", "errors": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            identity = verify_google_credential(serializer.validated_data["credential"])
+        except Exception as error:
+            from django.core.exceptions import ImproperlyConfigured
+            if isinstance(error, ImproperlyConfigured):
+                logger.error("Google authentication is not configured.")
+                return Response({"success": False, "message": "Google sign-in is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response({"success": False, "message": "Google sign-in could not be verified. Please try again."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        if not identity.email_is_authoritative:
+            return Response({
+                "success": False,
+                "code": "google_provider_not_supported",
+                "message": "Google sign-in is available for verified Gmail and Google Workspace accounts. Use email and password for other providers; you can connect Google later from Account Security.",
+            }, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            with transaction.atomic():
+                user = User.objects.select_for_update().filter(google_subject=identity.subject).first()
+                if user:
+                    if user.role != "customer" or user.is_staff or user.is_superuser or not user.is_active or user.is_blocked:
+                        return Response({"success": False, "message": "This account cannot sign in with Google."}, status=status.HTTP_403_FORBIDDEN)
+                    return _customer_auth_response(user)
+
+                user = User.objects.select_for_update().filter(email__iexact=identity.email).first()
+                if user:
+                    if user.role != "customer" or user.is_staff or user.is_superuser or user.is_blocked or not user.is_active:
+                        return Response({"success": False, "message": "This account cannot sign in with Google."}, status=status.HTTP_403_FORBIDDEN)
+                    return Response({
+                        "success": False,
+                        "message": "Google sign-in could not be completed. Sign in with your existing method and connect Google from Account Security.",
+                    }, status=status.HTTP_409_CONFLICT)
+
+                first_name, last_name = _split_google_name(identity.full_name)
+                username_base = re.sub(r"[^a-zA-Z0-9@.+_-]", "", identity.email.split("@", 1)[0])[:130] or "google-customer"
+                username = f"{username_base}-{uuid4().hex[:10]}"
+                user = User.objects.create_user(
+                    username=username,
+                    email=identity.email,
+                    password=None,
+                    first_name=first_name,
+                    last_name=last_name,
+                    role="customer",
+                    is_active=True,
+                    google_subject=identity.subject,
+                )
+                user.set_unusable_password()
+                user.save(update_fields=["password"])
+
+                return _customer_auth_response(user, "Google sign-in successful.")
+        except IntegrityError:
+            # Unique subject/email constraints arbitrate simultaneous identity creation.
+            user = User.objects.filter(google_subject=identity.subject).first()
+            if (
+                user
+                and user.role == "customer"
+                and not user.is_staff
+                and not user.is_superuser
+                and user.is_active
+                and not user.is_blocked
+            ):
+                return _customer_auth_response(user)
+            return Response({"success": False, "message": "This account could not be connected. Please sign in with your existing method."}, status=status.HTTP_409_CONFLICT)
+
+
+class GoogleAccountLinkAPIView(APIView):
+    permission_classes = [IsCustomerUser]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "google_linking"
+    conflict_message = "This Google account cannot be connected. Please verify the account and try again."
+
+    def get(self, request):
+        if request.user.is_staff or request.user.is_superuser:
+            return Response({"success": False, "message": "This account cannot connect Google."}, status=status.HTTP_403_FORBIDDEN)
+        return Response({"success": True, "connected": bool(request.user.google_subject)}, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        serializer = GoogleCredentialSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response({"success": False, "message": "Invalid input.", "errors": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            identity = verify_google_credential(serializer.validated_data["credential"])
+        except Exception as error:
+            from django.core.exceptions import ImproperlyConfigured
+            if isinstance(error, ImproperlyConfigured):
+                return Response({"success": False, "message": "Google linking is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response({"success": False, "message": "Google account could not be verified."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        try:
+            with transaction.atomic():
+                user = User.objects.select_for_update().get(pk=request.user.pk)
+                if user.role != "customer" or user.is_staff or user.is_superuser or user.is_blocked or not user.is_active:
+                    return Response({"success": False, "message": "This account cannot connect Google."}, status=status.HTTP_403_FORBIDDEN)
+                if user.google_subject and user.google_subject != identity.subject:
+                    return Response({"success": False, "message": self.conflict_message}, status=status.HTTP_409_CONFLICT)
+                linked_user = User.objects.select_for_update().filter(google_subject=identity.subject).exclude(pk=user.pk).exists()
+                if linked_user:
+                    return Response({"success": False, "message": self.conflict_message}, status=status.HTTP_409_CONFLICT)
+                if not user.google_subject:
+                    user.google_subject = identity.subject
+                    user.save(update_fields=["google_subject"])
+        except IntegrityError:
+            return Response({"success": False, "message": self.conflict_message}, status=status.HTTP_409_CONFLICT)
+        return Response({"success": True, "connected": True, "message": "Google account connected successfully."}, status=status.HTTP_200_OK)
 
 
 class AdminLoginAPIView(APIView):

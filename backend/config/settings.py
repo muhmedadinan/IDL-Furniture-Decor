@@ -409,6 +409,7 @@ STORAGES = {
 
 # Config authentication user model
 AUTH_USER_MODEL = 'accounts.User'
+GOOGLE_OAUTH_CLIENT_ID = os.getenv('GOOGLE_OAUTH_CLIENT_ID', '').strip()
 
 # Configure React frontend connection
 CORS_ALLOWED_ORIGINS = _environment_list(
@@ -441,6 +442,8 @@ REST_FRAMEWORK = {
         'otp_resend': '5/minute',
         'forgot_password': '5/hour',
         'password_reset': '5/hour',
+        'google_auth': '10/minute',
+        'google_linking': '5/minute',
     },
 
     'EXCEPTION_HANDLER': 'common.exceptions.api_exception_handler',

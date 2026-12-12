@@ -160,6 +160,15 @@ class AdminLoginSerializer(CustomerLoginSerializer):
     pass
 
 
+class GoogleCredentialSerializer(serializers.Serializer):
+    credential = serializers.CharField(write_only=True, trim_whitespace=True, max_length=8192)
+
+    def validate(self, attrs):
+        if not isinstance(self.initial_data, dict) or set(self.initial_data) != {'credential'}:
+            raise serializers.ValidationError('Only a Google credential is accepted.')
+        return attrs
+
+
 class CurrentUserTokenRefreshSerializer(TokenRefreshSerializer):
     """Refresh only while the account remains active and unblocked."""
 

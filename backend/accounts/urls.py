@@ -15,6 +15,8 @@ from .views import (
     SetDefaultAddressAPIView,
     EmailChangeRequestAPIView,
     VerifyEmailChangeOTPAPIView,
+    GoogleAuthenticationAPIView,
+    GoogleAccountLinkAPIView,
 )
 
 
@@ -23,6 +25,8 @@ urlpatterns = [
     path('verify-otp/', VerifyOTPAPIView.as_view(), name='verify-otp'),
     path('resend-otp/', ResendOTPAPIView.as_view(), name='resend-otp'),
     path('login/', CustomerLoginAPIView.as_view(), name='customer-login'),
+    path('google-auth/', GoogleAuthenticationAPIView.as_view(), name='google-auth'),
+    path('google-link/', GoogleAccountLinkAPIView.as_view(), name='google-link'),
     path('forgot-password/', ForgotPasswordAPIView.as_view(), name='forgot-password'),
     path('verify-reset-otp/', VerifyResetOTPAPIView.as_view(), name='verify-reset-otp'),
     path('reset-password/', ResetPasswordAPIView.as_view(), name='reset-password'),
