@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { getCustomerCategories } from "../../services/customerCategoryService.js";
 import { getCustomerCategoryShopUrl } from "../../utils/customerCategoryNavigation.js";
+import LogoutConfirmationDialog from "../common/LogoutConfirmationDialog.jsx";
 
 import "./Header.css";
 
@@ -78,6 +79,8 @@ function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [logoutDialogOpen, setLogoutDialogOpen] = useState(false);
+  const [logoutPending, setLogoutPending] = useState(false);
   const [categories, setCategories] = useState(null);
   const [categoriesError, setCategoriesError] = useState("");
   const [categoryLoadAttempt, setCategoryLoadAttempt] = useState(0);
@@ -86,6 +89,7 @@ function Header() {
   const accountContainerRef = useRef(null);
   const accountMenuRef = useRef(null);
   const accountToggleRef = useRef(null);
+  const logoutInProgressRef = useRef(false);
   const { isAuthenticated, user, logout } = useAuth();
   const { itemCount, loading: cartLoading } = useCart();
   const showCartCount = isAuthenticated
@@ -111,10 +115,30 @@ function Header() {
     setAccountOpen(false);
   };
 
-  const logoutFromHeader = () => {
-    logout();
-    navigate("/login");
-    closeMenu();
+  const requestHeaderLogout = () => {
+    setLogoutPending(false);
+    setAccountOpen(false);
+    setLogoutDialogOpen(true);
+  };
+
+  const cancelHeaderLogout = () => {
+    if (logoutPending) return;
+    setLogoutDialogOpen(false);
+  };
+
+  const confirmHeaderLogout = () => {
+    if (logoutInProgressRef.current) return;
+    logoutInProgressRef.current = true;
+    setLogoutPending(true);
+    try {
+      logout();
+      setLogoutDialogOpen(false);
+      closeMenu();
+      navigate("/login", { replace: true });
+    } catch {
+      logoutInProgressRef.current = false;
+      setLogoutPending(false);
+    }
   };
 
   useEffect(() => {
@@ -201,6 +225,7 @@ function Header() {
   };
 
   return (
+    <>
     <header className="site-header">
       <div className="header-container">
 
@@ -285,7 +310,7 @@ function Header() {
                 open={accountOpen}
                 menuRef={accountMenuRef}
                 onSelect={closeMenu}
-                onLogout={logoutFromHeader}
+                onLogout={requestHeaderLogout}
                 onKeyDown={handleAccountMenuKeyDown}
               />
             </div>
@@ -304,6 +329,15 @@ function Header() {
 
       </div>
     </header>
+    <LogoutConfirmationDialog
+      open={logoutDialogOpen}
+      accountType="customer"
+      pending={logoutPending}
+      returnFocusRef={accountToggleRef}
+      onCancel={cancelHeaderLogout}
+      onConfirm={confirmHeaderLogout}
+    />
+    </>
   );
 }
 

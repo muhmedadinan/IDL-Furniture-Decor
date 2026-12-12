@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
     BarChart3,
@@ -17,6 +17,7 @@ import {
     X,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
+import LogoutConfirmationDialog from "../common/LogoutConfirmationDialog.jsx";
 import "./AdminLayout.css";
 
 const navigationItems = [
@@ -38,6 +39,10 @@ function getInitials(name) {
 
 export default function AdminLayout() {
     const [drawerOpen, setDrawerOpen] = useState(false);
+    const [logoutDialogOpen, setLogoutDialogOpen] = useState(false);
+    const [logoutPending, setLogoutPending] = useState(false);
+    const logoutButtonRef = useRef(null);
+    const logoutInProgressRef = useRef(false);
     const { user, logout } = useAuth();
     const location = useLocation();
     const navigate = useNavigate();
@@ -50,10 +55,29 @@ export default function AdminLayout() {
                 ? "Products"
                 : "Dashboard";
 
-    const handleLogout = () => {
-        logout();
-        setDrawerOpen(false);
-        navigate("/admin/login", { replace: true });
+    const requestLogout = () => {
+        setLogoutPending(false);
+        setLogoutDialogOpen(true);
+    };
+
+    const cancelLogout = () => {
+        if (logoutPending) return;
+        setLogoutDialogOpen(false);
+    };
+
+    const confirmLogout = () => {
+        if (logoutInProgressRef.current) return;
+        logoutInProgressRef.current = true;
+        setLogoutPending(true);
+        try {
+            logout();
+            setDrawerOpen(false);
+            setLogoutDialogOpen(false);
+            navigate("/admin/login", { replace: true });
+        } catch {
+            logoutInProgressRef.current = false;
+            setLogoutPending(false);
+        }
     };
 
     const closeDrawer = () => setDrawerOpen(false);
@@ -112,7 +136,7 @@ export default function AdminLayout() {
                         <BarChart3 size={17} aria-hidden="true" />
                         <span>Store tools are being set up.</span>
                     </div>
-                    <button type="button" className="admin-logout-button" onClick={handleLogout}>
+                    <button ref={logoutButtonRef} type="button" className="admin-logout-button" onClick={requestLogout}>
                         <LogOut size={18} aria-hidden="true" />
                         <span>Log out</span>
                     </button>
@@ -150,6 +174,14 @@ export default function AdminLayout() {
                     <Outlet />
                 </main>
             </div>
+            <LogoutConfirmationDialog
+                open={logoutDialogOpen}
+                accountType="admin"
+                pending={logoutPending}
+                returnFocusRef={logoutButtonRef}
+                onCancel={cancelLogout}
+                onConfirm={confirmLogout}
+            />
         </div>
     );
 }
