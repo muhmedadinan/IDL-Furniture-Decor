@@ -223,3 +223,22 @@ class AdminCommerceConfigurationAPIView(APIView):
             'message': 'Shipping amount updated successfully.',
             'configuration': AdminCommerceConfigurationSerializer(configuration).data,
         }, status=status.HTTP_200_OK)
+
+
+class CustomerShippingConfigurationAPIView(APIView):
+    permission_classes = [IsAuthenticated, IsCustomerUser]
+
+    def get(self, request):
+        configuration = CommerceConfiguration.objects.filter(
+            pk=CommerceConfiguration.SINGLETON_PK,
+        ).only('shipping_amount_inclusive').first()
+        if configuration is None:
+            return _order_error(
+                'Shipping configuration is not initialized.',
+                http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({
+            'success': True,
+            'message': 'Shipping charge retrieved successfully.',
+            'shipping_charge': format(configuration.shipping_amount_inclusive, '.2f'),
+        }, status=status.HTTP_200_OK)

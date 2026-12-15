@@ -102,3 +102,87 @@ class AdminCommerceConfigurationAPITests(TestCase):
                     ),
                 ])
         self.assertEqual(CommerceConfiguration.objects.count(), 1)
+
+
+class CustomerShippingConfigurationAPITests(TestCase):
+    def setUp(self):
+        CommerceConfiguration.objects.get_or_create(
+            pk=CommerceConfiguration.SINGLETON_PK,
+            defaults={'shipping_amount_inclusive': Decimal('50.00')},
+        )
+        self.admin = User.objects.create_user(
+            username='customer-shipping-admin',
+            email='customer-shipping-admin@example.com',
+            password='SecurePassword123!',
+            role='admin',
+        )
+        self.customer = User.objects.create_user(
+            username='customer-shipping-reader',
+            email='customer-shipping-reader@example.com',
+            password='SecurePassword123!',
+            role='customer',
+        )
+        self.customer_client = APIClient()
+        self.customer_client.force_authenticate(self.customer)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.admin)
+        self.url = reverse('customer-shipping-configuration')
+
+    def test_authenticated_customer_receives_only_shipping_charge(self):
+        response = self.customer_client.get(self.url)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['shipping_charge'], '50.00')
+        self.assertEqual(
+            set(response.data),
+            {'success', 'message', 'shipping_charge'},
+        )
+
+    def test_unauthenticated_request_is_rejected(self):
+        response = APIClient().get(self.url)
+
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_admin_role_cannot_use_customer_shipping_endpoint(self):
+        response = self.admin_client.get(self.url)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_customer_cannot_update_shipping_configuration(self):
+        patch_response = self.customer_client.patch(
+            self.url,
+            {'shipping_charge': '0.00'},
+            format='json',
+        )
+        post_response = self.customer_client.post(
+            self.url,
+            {'shipping_charge': '0.00'},
+            format='json',
+        )
+
+        self.assertEqual(patch_response.status_code, 405)
+        self.assertEqual(post_response.status_code, 405)
+        self.assertEqual(
+            CommerceConfiguration.objects.get().shipping_amount_inclusive,
+            Decimal('50.00'),
+        )
+
+    def test_admin_changes_are_visible_on_the_next_customer_read(self):
+        updated = self.admin_client.patch(
+            reverse('admin-shipping-configuration'),
+            {'shipping_amount_inclusive': '83.25'},
+            format='json',
+        )
+        retrieved = self.customer_client.get(self.url)
+
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(retrieved.status_code, 200, retrieved.data)
+        self.assertEqual(retrieved.data['shipping_charge'], '83.25')
+
+    def test_missing_configuration_returns_service_unavailable_without_default(self):
+        CommerceConfiguration.objects.all().delete()
+
+        response = self.customer_client.get(self.url)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn('shipping_charge', response.data)
