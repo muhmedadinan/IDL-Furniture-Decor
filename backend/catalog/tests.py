@@ -727,6 +727,31 @@ class CartAPITests(TestCase):
         self.assertEqual(item['item_subtotal'], '25.00')
         self.assertEqual(cart['total'], '25.00')
 
+    def test_cart_uses_available_stock_for_validation_and_availability(self):
+        self.add_item(quantity=1)
+        Product._base_manager.filter(pk=self.product.pk).update(
+            reserved_quantity=7,
+        )
+
+        cart_response = self.client.get(self.cart_url)
+        self.assertEqual(
+            cart_response.data['cart']['items'][0]['product']['availability'],
+            'in_stock',
+        )
+        rejected = self.add_item(quantity=2)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn('available stock', rejected.data['errors']['quantity'][0])
+
+        Product._base_manager.filter(pk=self.product.pk).update(
+            reserved_quantity=8,
+        )
+        out_of_stock_cart = self.client.get(self.cart_url)
+        self.assertEqual(
+            out_of_stock_cart.data['cart']['items'][0]['product']['availability'],
+            'out_of_stock',
+        )
+        self.assertEqual(self.add_item().status_code, 400)
+
     def test_cart_response_includes_customer_safe_product_image_data(self):
         with tempfile.TemporaryDirectory() as media_directory:
             with override_settings(
@@ -1125,6 +1150,21 @@ class WishlistAPITests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data['item']['availability'], 'out_of_stock')
         self.assertEqual(response.data['item']['product']['id'], self.product.pk)
+
+    def test_wishlist_availability_uses_available_stock(self):
+        wishlist = Wishlist.objects.create(customer=self.customer)
+        WishlistItem.objects.create(wishlist=wishlist, product=self.product)
+        Product._base_manager.filter(pk=self.product.pk).update(
+            stock_quantity=5,
+            reserved_quantity=2,
+            quarantined_quantity=2,
+            non_saleable_quantity=1,
+        )
+
+        response = self.client.get(self.wishlist_url)
+        item = response.data['wishlist']['items'][0]
+        self.assertEqual(item['availability'], 'out_of_stock')
+        self.assertEqual(item['product']['availability'], 'out_of_stock')
 
     def test_post_rejects_unpublished_and_soft_deleted_products(self):
         unpublished = Product.objects.create(
@@ -1959,6 +1999,28 @@ class CustomerProductListingAPITests(TestCase):
             self.assertNotIn('is_published', serialized[product.id])
         self.assertNotIn(sold_out.id, serialized)
 
+    def test_listing_uses_available_stock_after_reservations_and_restrictions(self):
+        reserved = self.make_product('Fully Reserved Stock', stock_quantity=5)
+        quarantined = self.make_product('Fully Quarantined Stock', stock_quantity=5)
+        non_saleable = self.make_product('Fully Non Saleable Stock', stock_quantity=5)
+        partial = self.make_product('Partly Available Stock', stock_quantity=10)
+        Product._base_manager.filter(pk=reserved.pk).update(reserved_quantity=5)
+        Product._base_manager.filter(pk=quarantined.pk).update(quarantined_quantity=5)
+        Product._base_manager.filter(pk=non_saleable.pk).update(non_saleable_quantity=5)
+        Product._base_manager.filter(pk=partial.pk).update(
+            reserved_quantity=2,
+            quarantined_quantity=2,
+            non_saleable_quantity=1,
+        )
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        serialized = {item['id']: item for item in response.data['products']}
+        for unavailable in (reserved, quarantined, non_saleable):
+            self.assertNotIn(unavailable.pk, serialized)
+        self.assertEqual(serialized[partial.pk]['stock_quantity'], 5)
+        self.assertEqual(serialized[partial.pk]['availability'], 'in_stock')
+
     def test_search_matches_name_description_and_slug_case_insensitively(self):
         name_match = self.make_product('Mahogany Chair')
         description_match = self.make_product(
@@ -2208,9 +2270,37 @@ class CustomerProductDetailAPITests(TestCase):
                 expected_availability = 'in_stock' if quantity else 'out_of_stock'
                 self.assertEqual(response.data['product']['availability'], expected_availability)
 
+    def test_details_report_available_stock_and_availability_consistently(self):
+        cases = (
+            ('Reserved Detail Stock', 5, {'reserved_quantity': 5}, 0, 'out_of_stock'),
+            ('Quarantined Detail Stock', 5, {'quarantined_quantity': 5}, 0, 'out_of_stock'),
+            ('Non Saleable Detail Stock', 5, {'non_saleable_quantity': 5}, 0, 'out_of_stock'),
+            (
+                'Partly Available Detail Stock',
+                10,
+                {
+                    'reserved_quantity': 2,
+                    'quarantined_quantity': 1,
+                    'non_saleable_quantity': 1,
+                },
+                6,
+                'in_stock',
+            ),
+        )
+        for name, physical_stock, buckets, available, availability in cases:
+            with self.subTest(name=name):
+                product = self.make_product(name, stock_quantity=physical_stock)
+                Product._base_manager.filter(pk=product.pk).update(**buckets)
+                response = self.client.get(self.detail_url(product.slug))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['product']['stock_quantity'], available)
+                self.assertEqual(response.data['product']['availability'], availability)
+
     def test_related_products_are_limited_ordered_and_customer_visible(self):
         current = self.make_product('Current Table')
         candidates = [self.make_product(f'Related Chair {index}') for index in range(5)]
+        restricted = self.make_product('Reserved Suggestion', stock_quantity=5)
+        Product._base_manager.filter(pk=restricted.pk).update(reserved_quantity=5)
         self.make_product('Unpublished Suggestion', is_published=False)
         self.make_product('Out of Stock Suggestion', stock_quantity=0)
         deleted = self.make_product('Deleted Suggestion')
@@ -2294,6 +2384,7 @@ class CustomerCategoryListingAPITests(TestCase):
         inactive = Category.objects.create(name='Inactive')
         deleted = Category.objects.create(name='Deleted')
         no_available_products = Category.objects.create(name='Coming Soon')
+        restricted_only = Category.objects.create(name='Restricted Inventory')
 
         self.make_visible_product(zulu, 'Zulu Chair')
         self.make_visible_product(alpha, 'Alpha Table')
@@ -2311,6 +2402,11 @@ class CustomerCategoryListingAPITests(TestCase):
             name='Out of Stock Chair', price=Decimal('80.00'),
             category=no_available_products, stock_quantity=0, is_published=True,
         )
+        restricted_product = Product.objects.create(
+            name='Reserved Chair', price=Decimal('110.00'),
+            category=restricted_only, stock_quantity=3, is_published=True,
+        )
+        Product._base_manager.filter(pk=restricted_product.pk).update(reserved_quantity=3)
 
         response = self.client.get(self.url)
 

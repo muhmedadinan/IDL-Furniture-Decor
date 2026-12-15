@@ -83,6 +83,11 @@ class RedisCacheConfigurationTests(SimpleTestCase):
                 'otp_resend': '5/minute',
                 'forgot_password': '5/hour',
                 'password_reset': '5/hour',
+                'google_auth': '10/minute',
+                'google_linking': '5/minute',
+                'razorpay_order_create': '10/minute',
+                'razorpay_payment_verify': '20/minute',
+                'razorpay_refund_submit': '10/minute',
             },
         )
 

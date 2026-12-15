@@ -30,7 +30,7 @@ const navigationItems = [
     { label: "Returns & Refunds", path: "/admin/returns-refunds", icon: RotateCcw },
     { label: "Offers", icon: Gift },
     { label: "Expenses", icon: CircleDollarSign },
-    { label: "Settings", icon: Settings },
+    { label: "Settings", path: "/admin/settings", icon: Settings, available: true },
 ];
 
 function getInitials(name) {
@@ -53,7 +53,9 @@ export default function AdminLayout() {
             ? "Categories"
             : location.pathname.startsWith("/admin/products")
                 ? "Products"
-                : "Dashboard";
+                : location.pathname.startsWith("/admin/settings")
+                    ? "Settings"
+                    : "Dashboard";
 
     const requestLogout = () => {
         setLogoutPending(false);

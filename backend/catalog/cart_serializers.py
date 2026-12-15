@@ -32,7 +32,7 @@ class CartProductSerializer(serializers.ModelSerializer):
         )
 
     def get_availability(self, obj):
-        return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'
+        return 'in_stock' if obj.available_stock > 0 else 'out_of_stock'
 
 
 class CartItemReadSerializer(serializers.ModelSerializer):

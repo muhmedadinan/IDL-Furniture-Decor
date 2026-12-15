@@ -17,7 +17,7 @@ class WishlistProductReadSerializer(serializers.ModelSerializer):
         )
 
     def get_availability(self, obj):
-        return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'
+        return 'in_stock' if obj.available_stock > 0 else 'out_of_stock'
 
 
 class AddWishlistItemSerializer(serializers.Serializer):
@@ -54,7 +54,7 @@ class WishlistItemReadSerializer(serializers.ModelSerializer):
     def get_availability(self, obj):
         if not self.product_is_customer_visible(obj.product):
             return 'unavailable'
-        if obj.product.stock_quantity <= 0:
+        if obj.product.available_stock <= 0:
             return 'out_of_stock'
         return 'in_stock'
 

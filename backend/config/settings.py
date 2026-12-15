@@ -411,6 +411,12 @@ STORAGES = {
 AUTH_USER_MODEL = 'accounts.User'
 GOOGLE_OAUTH_CLIENT_ID = os.getenv('GOOGLE_OAUTH_CLIENT_ID', '').strip()
 
+# Razorpay integration is explicitly restricted to Test Mode in this phase.
+RAZORPAY_MODE = os.getenv('RAZORPAY_MODE', '').strip().lower()
+RAZORPAY_KEY_ID = os.getenv('RAZORPAY_KEY_ID', '').strip()
+RAZORPAY_KEY_SECRET = os.getenv('RAZORPAY_KEY_SECRET', '').strip()
+RAZORPAY_WEBHOOK_SECRET = os.getenv('RAZORPAY_WEBHOOK_SECRET', '').strip()
+
 # Configure React frontend connection
 CORS_ALLOWED_ORIGINS = _environment_list(
     'CORS_ALLOWED_ORIGINS',
@@ -444,6 +450,9 @@ REST_FRAMEWORK = {
         'password_reset': '5/hour',
         'google_auth': '10/minute',
         'google_linking': '5/minute',
+        'razorpay_order_create': '10/minute',
+        'razorpay_payment_verify': '20/minute',
+        'razorpay_refund_submit': '10/minute',
     },
 
     'EXCEPTION_HANDLER': 'common.exceptions.api_exception_handler',

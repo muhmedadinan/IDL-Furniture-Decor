@@ -19,6 +19,7 @@ import AdminCategories from "./pages/admin/AdminCategories";
 import AdminProducts from "./pages/admin/AdminProducts";
 import AdminProductCreate from "./pages/admin/AdminProductCreate";
 import AdminProductEdit from "./pages/admin/AdminProductEdit";
+import AdminSettings from "./pages/admin/AdminSettings.jsx";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import VerifyResetOTP from "./pages/auth/VerifyResetOTP";
 import ResetPassword from "./pages/auth/ResetPassword";
@@ -63,6 +64,7 @@ const App = () => {
                     <Route path="products/new" element={<AdminProductCreate />} />
                     <Route path="products/:productId/edit" element={<AdminProductEdit />} />
                     <Route path="products" element={<AdminProducts />} />
+                    <Route path="settings" element={<AdminSettings />} />
                 </Route>
             </Route>
 

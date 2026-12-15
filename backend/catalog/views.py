@@ -103,7 +103,7 @@ class AdminProductListAPIView(APIView):
         product_data.pop('images', None)
         metadata_value = request.data.get('metadata')
         product_data.pop('metadata', None)
-        serializer = ProductSerializer(data=product_data)
+        serializer = ProductSerializer(data=product_data, context={'request': request})
         if not serializer.is_valid():
             return Response({
                 'success': False,
@@ -194,7 +194,7 @@ class AdminProductListAPIView(APIView):
                             ],
                         },
                     }, status=status.HTTP_400_BAD_REQUEST)
-                product = serializer.save()
+                product = serializer.save(inventory_actor=request.user)
                 saving_images = True
 
                 image_serializers = []
@@ -311,10 +311,9 @@ class CustomerProductListAPIView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         filters = query_serializer.validated_data
-        products = Product.objects.filter(
+        products = Product.objects.available_for_sale().filter(
             is_deleted=False,
             is_published=True,
-            stock_quantity__gt=0,
             category__is_deleted=False,
             category__is_active=True,
         ).select_related(
@@ -365,11 +364,10 @@ class CustomerCategoryListAPIView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        customer_visible_products = Product.objects.filter(
+        customer_visible_products = Product.objects.available_for_sale().filter(
             category_id=OuterRef('pk'),
             is_deleted=False,
             is_published=True,
-            stock_quantity__gt=0,
         )
         categories = Category.objects.filter(
             is_active=True,
@@ -393,7 +391,7 @@ class CustomerProductDetailAPIView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request, slug):
-        product = Product.objects.filter(
+        product = Product.objects.with_available_stock().filter(
             slug=slug,
             is_deleted=False,
             is_published=True,
@@ -411,11 +409,10 @@ class CustomerProductDetailAPIView(APIView):
                 'message': 'Product not found.',
             }, status=status.HTTP_404_NOT_FOUND)
 
-        related_products = Product.objects.filter(
+        related_products = Product.objects.available_for_sale().filter(
             category_id=product.category_id,
             is_deleted=False,
             is_published=True,
-            stock_quantity__gt=0,
             category__is_active=True,
             category__is_deleted=False,
         ).exclude(
@@ -489,6 +486,7 @@ class AdminProductDetailAPIView(APIView):
                     product,
                     data=request.data,
                     partial=True,
+                    context={'request': request},
                 )
                 if not serializer.is_valid():
                     return Response({
@@ -512,7 +510,7 @@ class AdminProductDetailAPIView(APIView):
                             },
                         }, status=status.HTTP_400_BAD_REQUEST)
 
-                product = serializer.save()
+                product = serializer.save(inventory_actor=request.user)
         except DjangoValidationError as exc:
             errors = getattr(exc, 'message_dict', None) or {
                 'non_field_errors': exc.messages,

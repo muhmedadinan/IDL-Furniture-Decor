@@ -24,6 +24,7 @@ from accounts.views import (
     CurrentUserTokenRefreshView,
     RoleSpecificTokenObtainPairView,
 )
+from catalog.razorpay_views import RazorpayWebhookAPIView
 
 
 urlpatterns = [
@@ -32,6 +33,8 @@ urlpatterns = [
     path('api/products/', include('catalog.customer_urls')),
     path('api/cart/', include('catalog.cart_urls')),
     path('api/wishlist/', include('catalog.wishlist_urls')),
+    path('api/orders/', include('catalog.order_urls')),
+    path('api/payments/razorpay/webhook/', RazorpayWebhookAPIView.as_view(), name='razorpay-webhook'),
     path('api/admin/auth/login/', AdminLoginAPIView.as_view(), name='admin-login'),
     path('api/admin/', include('accounts.admin_urls')),
     path('api/admin/', include('catalog.urls')),

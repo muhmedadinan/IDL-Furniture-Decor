@@ -133,6 +133,21 @@ class ProductSerializer(serializers.ModelSerializer):
             })
         return attrs
 
+    def create(self, validated_data):
+        actor = validated_data.pop('inventory_actor', None)
+        product = Product(**validated_data)
+        product._inventory_actor = actor
+        product.save()
+        return product
+
+    def update(self, instance, validated_data):
+        actor = validated_data.pop('inventory_actor', None)
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance._inventory_actor = actor
+        instance.save()
+        return instance
+
 
 class ProductImageSerializer(serializers.ModelSerializer):
     product = serializers.PrimaryKeyRelatedField(
@@ -320,6 +335,7 @@ class CustomerProductCategorySerializer(serializers.ModelSerializer):
 class CustomerProductListSerializer(serializers.ModelSerializer):
     category = CustomerProductCategorySerializer(read_only=True)
     images = ProductImageListSerializer(many=True, read_only=True)
+    stock_quantity = serializers.ReadOnlyField(source='available_stock')
     availability = serializers.SerializerMethodField()
 
     class Meta:
@@ -330,8 +346,7 @@ class CustomerProductListSerializer(serializers.ModelSerializer):
         )
 
     def get_availability(self, obj):
-        return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'
-
+        return 'in_stock' if obj.available_stock > 0 else 'out_of_stock'
 
 class CustomerRelatedProductSerializer(serializers.ModelSerializer):
     category = CustomerProductCategorySerializer(read_only=True)
@@ -343,4 +358,4 @@ class CustomerRelatedProductSerializer(serializers.ModelSerializer):
         fields = ('id', 'name', 'slug', 'price', 'category', 'availability', 'images')
 
     def get_availability(self, obj):
-        return 'in_stock' if obj.stock_quantity > 0 else 'out_of_stock'
+        return 'in_stock' if obj.available_stock > 0 else 'out_of_stock'

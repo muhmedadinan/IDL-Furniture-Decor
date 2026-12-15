@@ -8,9 +8,13 @@ from .views import (
     AdminProductImageListAPIView,
     AdminProductListAPIView,
 )
+from .order_views import AdminCommerceConfigurationAPIView
+from .razorpay_views import AdminRazorpayRefundAPIView
 
 
 urlpatterns = [
+    path('settings/shipping/', AdminCommerceConfigurationAPIView.as_view(), name='admin-shipping-configuration'),
+    path('payments/razorpay/refunds/<int:refund_id>/submit/', AdminRazorpayRefundAPIView.as_view(), name='admin-razorpay-refund-submit'),
     path('products/', AdminProductListAPIView.as_view(), name='admin-product-list'),
     path('products/<int:product_id>/images/<int:image_id>/', AdminProductImageDetailAPIView.as_view(), name='admin-product-image-detail'),
     path('products/<int:product_id>/images/', AdminProductImageListAPIView.as_view(), name='admin-product-image-list'),
