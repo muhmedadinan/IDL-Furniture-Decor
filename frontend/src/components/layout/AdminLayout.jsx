@@ -5,6 +5,7 @@ import {
     Boxes,
     CircleDollarSign,
     ClipboardList,
+    CreditCard,
     Gift,
     LayoutDashboard,
     LogOut,
@@ -25,6 +26,7 @@ const navigationItems = [
     { label: "Customers", path: "/admin/customers", icon: UsersRound, available: true },
     { label: "Products", path: "/admin/products", icon: ShoppingBag, available: true },
     { label: "Categories", path: "/admin/categories", icon: Boxes, available: true },
+    { label: "Payment & Reconciliation", path: "/admin/payments", icon: CreditCard, available: true },
     { label: "Orders", icon: ClipboardList },
     { label: "Coupons", path: "/admin/coupons", icon: TicketPercent },
     { label: "Returns & Refunds", path: "/admin/returns-refunds", icon: RotateCcw },
@@ -55,7 +57,9 @@ export default function AdminLayout() {
                 ? "Products"
                 : location.pathname.startsWith("/admin/settings")
                     ? "Settings"
-                    : "Dashboard";
+                    : location.pathname.startsWith("/admin/payments")
+                        ? "Payment & Reconciliation"
+                        : "Dashboard";
 
     const requestLogout = () => {
         setLogoutPending(false);

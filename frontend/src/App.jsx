@@ -2,6 +2,9 @@ import { Routes, Route } from "react-router-dom";
 import ProtectedRoute from "./components/common/ProtectedRoute";
 import AdminProtectedRoute from "./components/common/AdminProtectedRoute";
 import CartPage from "./pages/cart/CartPage";
+import CheckoutPage from "./pages/checkout/CheckoutPage";
+import MyOrdersPage from "./pages/orders/MyOrdersPage";
+import OrderDetailsPage from "./pages/orders/OrderDetailsPage";
 import WishlistPage from "./pages/wishlist/WishlistPage";
 
 import HomePage from "./pages/home/HomePage";
@@ -20,6 +23,7 @@ import AdminProducts from "./pages/admin/AdminProducts";
 import AdminProductCreate from "./pages/admin/AdminProductCreate";
 import AdminProductEdit from "./pages/admin/AdminProductEdit";
 import AdminSettings from "./pages/admin/AdminSettings.jsx";
+import AdminPaymentReconciliation from "./pages/admin/AdminPaymentReconciliation.jsx";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import VerifyResetOTP from "./pages/auth/VerifyResetOTP";
 import ResetPassword from "./pages/auth/ResetPassword";
@@ -48,6 +52,9 @@ const App = () => {
             {/* Protected customer routes */}
             <Route element={<ProtectedRoute />}>
                 <Route path="/cart" element={<CartPage />} />
+                <Route path="/checkout" element={<CheckoutPage />} />
+                <Route path="/orders" element={<MyOrdersPage />} />
+                <Route path="/orders/:orderId" element={<OrderDetailsPage />} />
                 <Route path="/wishlist" element={<WishlistPage />} />
                 <Route path="/profile" element={<Profile />} />
                 <Route path="/edit-profile" element={<EditProfile />} />
@@ -64,6 +71,7 @@ const App = () => {
                     <Route path="products/new" element={<AdminProductCreate />} />
                     <Route path="products/:productId/edit" element={<AdminProductEdit />} />
                     <Route path="products" element={<AdminProducts />} />
+                    <Route path="payments" element={<AdminPaymentReconciliation />} />
                     <Route path="settings" element={<AdminSettings />} />
                 </Route>
             </Route>
