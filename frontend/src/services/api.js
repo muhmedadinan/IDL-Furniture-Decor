@@ -69,6 +69,7 @@ const isRefreshableEndpoint = (url, role) => {
     }
     if (role !== "customer") return false;
     if (endpoint.startsWith("cart/") || endpoint.startsWith("wishlist/")) return true;
+    if (endpoint.startsWith("orders/") || endpoint.startsWith("commerce/")) return true;
     if (!endpoint.startsWith("accounts/")) return false;
 
     const publicEndpoints = [
@@ -94,6 +95,7 @@ const isProtectedEndpointForRole = (url, role) => {
     if (role === "customer") {
         const endpoint = normalizedEndpoint(url);
         if (endpoint.startsWith("cart/") || endpoint.startsWith("wishlist/")) return true;
+        if (endpoint.startsWith("orders/") || endpoint.startsWith("commerce/")) return true;
         return [
             "accounts/change-password/",
             "accounts/profile/",

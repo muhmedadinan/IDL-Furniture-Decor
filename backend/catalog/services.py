@@ -529,14 +529,18 @@ def _release_reservation_locked(reservation, *, product, actor, reason,
     return True
 
 
-def expire_online_reservations(*, now=None, batch_size=100):
+def expire_online_reservations(*, now=None, batch_size=100, order_ids=None):
     """Release due reservations and expire their pending orders idempotently."""
     now = now or timezone.now()
+    due_reservations = InventoryReservation.objects.filter(
+        status=InventoryReservation.Status.ACTIVE,
+        expires_at__lte=now,
+        order_item__order__payment_method=Order.PaymentMethod.RAZORPAY,
+    )
+    if order_ids is not None:
+        due_reservations = due_reservations.filter(order_item__order_id__in=order_ids)
     due_ids = list(
-        InventoryReservation.objects.filter(
-            status=InventoryReservation.Status.ACTIVE,
-            expires_at__lte=now,
-        ).order_by('expires_at', 'id').values_list('id', flat=True)[:batch_size]
+        due_reservations.order_by('expires_at', 'id').values_list('id', flat=True)[:batch_size]
     )
     expired = 0
     processed_orders = set()
@@ -554,6 +558,26 @@ def expire_online_reservations(*, now=None, batch_size=100):
         with transaction.atomic(using=using):
             order = Order._base_manager.using(using).select_for_update().filter(pk=order_id).first()
             if order is None:
+                continue
+            if (
+                order.payment_method != Order.PaymentMethod.RAZORPAY
+                or order.status != Order.Status.PENDING_PAYMENT
+                or order.payment_status not in {
+                    Order.PaymentStatus.PENDING,
+                    Order.PaymentStatus.FAILED,
+                }
+                or PaymentEvent.objects.using(using).filter(order_id=order.pk).exists()
+                or PaymentAttempt.objects.using(using).filter(
+                    order_id=order.pk,
+                    status__in={
+                        PaymentAttempt.Status.AUTHORIZED,
+                        PaymentAttempt.Status.CAPTURED,
+                    },
+                ).exists()
+            ):
+                # A reservation attached to a paid, authorized, captured, or
+                # otherwise non-pending order is inconsistent and needs
+                # reconciliation. Never release stock based on that state.
                 continue
             item_rows, products = _lock_order_products(order, using=using)
             reservations = list(

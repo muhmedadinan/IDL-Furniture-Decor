@@ -71,14 +71,14 @@ test("customer account menu links existing routes in the requested order and reu
     const entries = [...markup.matchAll(/(?:href="([^"]+)"[^>]*role="menuitem"|role="menuitem"[^>]*href="([^"]+)")/g)]
         .map((match) => match[1] || match[2]);
 
-    assert.deepEqual(entries, ["/profile", "/addresses", "/wishlist"]);
+    assert.deepEqual(entries, ["/profile", "/addresses", "/orders", "/wishlist"]);
     assert.match(markup, /aria-label="Customer account"/);
     assert.match(markup, /Logout/);
     assert.match(headerSource, /const requestHeaderLogout = \(\) => \{[\s\S]*?setLogoutDialogOpen\(true\);/);
     assert.match(headerSource, /const confirmHeaderLogout = \(\) => \{[\s\S]*?logout\(\);[\s\S]*?navigate\("\/login", \{ replace: true \}\);/);
     assert.match(headerSource, /onLogout=\{requestHeaderLogout\}/);
     assert.match(headerSource, /onConfirm=\{confirmHeaderLogout\}/);
-    for (const unavailable of ["Orders", "My Wallet", "Shipping Policy", "Terms & Conditions", "Privacy Policy"]) {
+    for (const unavailable of ["My Wallet", "Shipping Policy", "Terms & Conditions", "Privacy Policy"]) {
         assert.doesNotMatch(markup, new RegExp(unavailable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     }
 });

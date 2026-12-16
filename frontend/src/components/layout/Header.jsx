@@ -69,6 +69,7 @@ export function HeaderAccountMenu({ open, menuRef, onSelect, onLogout, onKeyDown
     >
       <Link role="menuitem" to="/profile" onClick={onSelect}>My Profile</Link>
       <Link role="menuitem" to="/addresses" onClick={onSelect}>Saved Addresses</Link>
+      <Link role="menuitem" to="/orders" onClick={onSelect}>Orders</Link>
       <Link role="menuitem" to="/wishlist" onClick={onSelect}>Wishlist</Link>
       <button role="menuitem" type="button" onClick={onLogout}>Logout</button>
     </div>

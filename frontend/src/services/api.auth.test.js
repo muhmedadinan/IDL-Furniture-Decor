@@ -180,6 +180,29 @@ describe("shared API JWT refresh", () => {
         assert.equal(sessionStorage.getItem("refresh_token"), "rotated-wishlist-refresh");
     });
 
+    test("customer checkout and order requests refresh through the shared flow", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        const paths = [];
+        axios.post = async () => {
+            refreshCalls += 1;
+            return { data: { access: "fresh-checkout-access", refresh: "rotated-checkout-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            paths.push(config.url);
+            if (config.headers.get("Authorization") === "Bearer expired-access") throw unauthorized(config);
+            return { status: 200, statusText: "OK", headers: {}, config, data: { success: true } };
+        };
+
+        await api.get("commerce/shipping/");
+        sessionStorage.setItem("access_token", "expired-access");
+        await api.post("orders/", { delivery_address_id: 3, payment_method: "cod" });
+
+        assert.deepEqual(paths, ["commerce/shipping/", "commerce/shipping/", "orders/", "orders/"]);
+        assert.equal(refreshCalls, 2);
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-checkout-refresh");
+    });
+
     test("admin sessions do not use customer refresh handling for cart requests", async () => {
         sessionStorage.setItem("access_token", "admin-access");
         sessionStorage.setItem("refresh_token", "admin-refresh");

@@ -358,9 +358,9 @@ function CartPage() {
                                 <span>Total</span>
                                 <strong>{formatPrice(cart.total)}</strong>
                             </div>
-                            <button className="customer-cart-checkout" type="button" disabled>
+                            <Link className="customer-cart-checkout" to="/checkout">
                                 Checkout
-                            </button>
+                            </Link>
                             <Link to="/shop">Continue shopping</Link>
                         </aside>
                     </div>
