@@ -34,21 +34,3 @@ class AdminProductPagination(AdminCategoryPagination):
             'previous': self.get_previous_link(),
             'products': data,
         })
-
-
-class AdminPaymentPagination(AdminCategoryPagination):
-    page_size = 10
-    max_page_size = 50
-
-    def get_paginated_response(self, data):
-        return Response({
-            'success': True,
-            'message': 'Payment records retrieved successfully.',
-            'count': self.page.paginator.count,
-            'page': self.page.number,
-            'page_size': self.get_page_size(self.request),
-            'total_pages': self.page.paginator.num_pages,
-            'next': self.get_next_link(),
-            'previous': self.get_previous_link(),
-            'payments': data,
-        })

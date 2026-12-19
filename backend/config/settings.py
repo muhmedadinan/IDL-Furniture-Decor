@@ -289,10 +289,13 @@ INSTALLED_APPS = [
 
     # Local apps
     'accounts',
-    'profiles',
-    'addresses',
     'common',
     'catalog',
+    'inventory',
+    'orders',
+    'payments',
+    'cart',
+    'wishlist',
 
     # Third-party apps
     'rest_framework',

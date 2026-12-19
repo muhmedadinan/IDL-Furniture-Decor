@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import React from "react";
 import { renderToString } from "react-dom/server";
@@ -9,6 +10,7 @@ let vite;
 let CartPage;
 let AuthContext;
 let CartContext;
+const cartStyles = readFileSync(new URL("./CartPage.css", import.meta.url), "utf8");
 
 before(async () => {
     vite = await createServer({
@@ -131,4 +133,22 @@ test("cart displays a backend product quantity limit error accessibly", () => {
 
     assert.match(markup, /role="alert"/);
     assert.match(markup, /This product has a limit of 3 per customer\./);
+});
+
+test("checkout link remains a centered full-width action in the cart summary", () => {
+    const markup = renderCart({
+        id: 42,
+        slug: "wooden-chair",
+        name: "Wooden Chair",
+        availability: "in_stock",
+        images: [],
+    });
+
+    assert.match(markup, /class="customer-cart-checkout" href="\/checkout" data-discover="true">Checkout<\/a>/);
+    assert.match(cartStyles, /\.customer-cart-summary > a:not\(\.customer-cart-checkout\)/);
+    assert.match(cartStyles, /\.customer-cart-checkout\s*\{[^}]*display:\s*flex;[^}]*min-height:\s*48px;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/s);
+});
+
+test("mobile cart summary keeps checkout within its card without horizontal overflow", () => {
+    assert.match(cartStyles, /@media\s*\(max-width:\s*560px\)[\s\S]*?\.customer-cart-summary > \.customer-cart-checkout\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*min-height:\s*48px;/);
 });

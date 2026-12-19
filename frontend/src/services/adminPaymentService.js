@@ -16,3 +16,7 @@ export const getAdminPayments = async ({
 export const getAdminPayment = async (orderId) => (
     (await api.get(`admin/payments/${encodeURIComponent(orderId)}/`)).data
 );
+
+export const reconcileAdminRefund = async (refundId) => (
+    (await api.post(`admin/payments/razorpay/refunds/${encodeURIComponent(refundId)}/reconcile/`)).data
+);

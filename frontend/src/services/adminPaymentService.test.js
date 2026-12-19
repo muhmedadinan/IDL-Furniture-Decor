@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import api from "./api.js";
-import { getAdminPayment, getAdminPayments } from "./adminPaymentService.js";
+import { getAdminPayment, getAdminPayments, reconcileAdminRefund } from "./adminPaymentService.js";
 
 test("admin payment list sends supported filters and pagination", async () => {
     const originalGet = api.get;
@@ -23,4 +23,13 @@ test("admin payment detail requests the selected order record", async () => {
     try { assert.deepEqual(await getAdminPayment(7), { success: true, payment: { id: 7 } }); }
     finally { api.get = originalGet; }
     assert.equal(path, "admin/payments/7/");
+});
+
+test("refund reconciliation posts only to the existing refund reconciliation endpoint", async () => {
+    const originalPost = api.post;
+    let request;
+    api.post = async (...args) => { request = args; return { data: { success: true } }; };
+    try { await reconcileAdminRefund(42); }
+    finally { api.post = originalPost; }
+    assert.deepEqual(request, ["admin/payments/razorpay/refunds/42/reconcile/"]);
 });

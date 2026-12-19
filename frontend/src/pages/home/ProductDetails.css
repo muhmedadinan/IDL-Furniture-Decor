@@ -242,12 +242,46 @@
   color: #b42318;
 }
 
+.product-detail-quantity-control {
+  display: grid;
+  width: min(100%, 190px);
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.product-detail-quantity-control label {
+  font-size: .9rem;
+  font-weight: 600;
+}
+
+.product-detail-quantity-control input {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #aaa;
+  border-radius: 3px;
+  background: #fff;
+  color: #111;
+  font: inherit;
+}
+
+.product-detail-quantity-control span {
+  color: #666;
+  font-size: .78rem;
+}
+
+.product-detail-purchase-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
 .product-detail-add-button {
   display: inline-flex;
   min-height: 46px;
   align-items: center;
   justify-content: center;
-  margin-top: 16px;
   padding: 10px 18px;
   border: 1px solid #111;
   border-radius: 3px;
@@ -255,6 +289,30 @@
   color: #fff;
   font: inherit;
   cursor: pointer;
+}
+
+.product-detail-buy-now-button {
+  display: inline-flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 18px;
+  border: 1px solid #111;
+  border-radius: 3px;
+  background: #fff;
+  color: #111;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.product-detail-buy-now-button:hover:not(:disabled) {
+  background: #f1f1f1;
+}
+
+.product-detail-buy-now-button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
 }
 
 .product-detail-add-button:hover:not(:disabled) {
@@ -561,6 +619,10 @@
     padding-top: 0;
   }
 
+  .product-detail-purchase-actions > button {
+    flex: 1 1 145px;
+  }
+
   .product-detail-related-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -590,6 +652,14 @@
   .product-detail-breadcrumb {
     margin-bottom: 18px;
     font-size: 0.8rem;
+  }
+
+  .product-detail-purchase-actions {
+    gap: 8px;
+  }
+
+  .product-detail-purchase-actions > button {
+    flex-basis: 100%;
   }
 
   .product-detail-gallery-arrow {

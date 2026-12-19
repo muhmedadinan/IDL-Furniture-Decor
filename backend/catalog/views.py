@@ -16,6 +16,7 @@ from accounts.permissions import IsAdminUser
 
 from .constants import MAX_PRODUCT_IMAGES
 from .models import Category, Product, ProductImage
+from .pricing import discounted_price_expression
 from .pagination import AdminCategoryPagination, AdminProductPagination
 from .serializers import (
     AdminProductListQuerySerializer,
@@ -311,6 +312,7 @@ class CustomerProductListAPIView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         filters = query_serializer.validated_data
+        ordering = filters.get('sort', 'newest')
         products = Product.objects.available_for_sale().filter(
             is_deleted=False,
             is_published=True,
@@ -333,16 +335,27 @@ class CustomerProductListAPIView(APIView):
         if 'category' in filters:
             products = products.filter(category_id=filters['category'])
 
-        if 'min_price' in filters:
-            products = products.filter(price__gte=filters['min_price'])
-        if 'max_price' in filters:
-            products = products.filter(price__lte=filters['max_price'])
+        if (
+            'min_price' in filters
+            or 'max_price' in filters
+            or ordering in {
+                'price_low_to_high', 'price_asc',
+                'price_high_to_low', 'price_desc',
+            }
+        ):
+            products = products.annotate(
+                _selling_price=discounted_price_expression(),
+            )
 
-        ordering = filters.get('sort', 'newest')
+        if 'min_price' in filters:
+            products = products.filter(_selling_price__gte=filters['min_price'])
+        if 'max_price' in filters:
+            products = products.filter(_selling_price__lte=filters['max_price'])
+
         if ordering in {'price_low_to_high', 'price_asc'}:
-            products = products.order_by('price', '-created_at', '-id')
+            products = products.order_by('_selling_price', '-created_at', '-id')
         elif ordering in {'price_high_to_low', 'price_desc'}:
-            products = products.order_by('-price', '-created_at', '-id')
+            products = products.order_by('-_selling_price', '-created_at', '-id')
         elif ordering == 'name_asc':
             products = products.order_by(Lower('name'), '-created_at', '-id')
         elif ordering == 'name_desc':

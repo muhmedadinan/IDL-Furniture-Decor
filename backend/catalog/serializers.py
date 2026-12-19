@@ -9,6 +9,14 @@ from .image_processing import validate_product_image
 from .models import Category, Product, ProductImage
 
 
+class ProductPriceOutputMixin:
+    def get_selling_price(self, obj):
+        return format(obj.calculated_price.selling_price, '.2f')
+
+    def get_savings_per_unit(self, obj):
+        return format(obj.calculated_price.savings, '.2f')
+
+
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=120, trim_whitespace=True)
     slug = serializers.SlugField(
@@ -78,12 +86,21 @@ class CategorySerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ProductSerializer(serializers.ModelSerializer):
+class ProductSerializer(ProductPriceOutputMixin, serializers.ModelSerializer):
     name = serializers.CharField(max_length=200, trim_whitespace=True)
     slug = serializers.CharField(read_only=True)
     price = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
     )
+    discount_percentage = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        max_value=Decimal('99.00'),
+        required=False,
+    )
+    selling_price = serializers.SerializerMethodField()
+    savings_per_unit = serializers.SerializerMethodField()
     category = serializers.PrimaryKeyRelatedField(
         queryset=Category.objects.filter(is_active=True, is_deleted=False),
         error_messages={'does_not_exist': 'Select an active, non-deleted category.'},
@@ -97,7 +114,8 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = (
-            'id', 'name', 'slug', 'description', 'price', 'category',
+            'id', 'name', 'slug', 'description', 'price', 'discount_percentage',
+            'selling_price', 'savings_per_unit', 'category',
             'stock_quantity', 'maximum_quantity_per_customer', 'is_published',
             'created_at', 'updated_at',
         )
@@ -248,14 +266,18 @@ class ProductImageListSerializer(serializers.ModelSerializer):
         fields = ('id', 'image', 'alt_text', 'sort_order', 'is_primary')
 
 
-class AdminProductListSerializer(serializers.ModelSerializer):
+class AdminProductListSerializer(ProductPriceOutputMixin, serializers.ModelSerializer):
     category = ProductCategoryListSerializer(read_only=True)
     images = ProductImageListSerializer(many=True, read_only=True)
+    discount_percentage = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
+    selling_price = serializers.SerializerMethodField()
+    savings_per_unit = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
         fields = (
-            'id', 'name', 'slug', 'description', 'price', 'category',
+            'id', 'name', 'slug', 'description', 'price', 'discount_percentage',
+            'selling_price', 'savings_per_unit', 'category',
             'stock_quantity', 'maximum_quantity_per_customer', 'is_published',
             'images', 'created_at', 'updated_at',
         )
@@ -332,30 +354,40 @@ class CustomerProductCategorySerializer(serializers.ModelSerializer):
         fields = ('id', 'name', 'slug')
 
 
-class CustomerProductListSerializer(serializers.ModelSerializer):
+class CustomerProductListSerializer(ProductPriceOutputMixin, serializers.ModelSerializer):
     category = CustomerProductCategorySerializer(read_only=True)
     images = ProductImageListSerializer(many=True, read_only=True)
     stock_quantity = serializers.ReadOnlyField(source='available_stock')
     availability = serializers.SerializerMethodField()
+    discount_percentage = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
+    selling_price = serializers.SerializerMethodField()
+    savings_per_unit = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
         fields = (
-            'id', 'name', 'slug', 'description', 'price', 'category',
+            'id', 'name', 'slug', 'description', 'price', 'discount_percentage',
+            'selling_price', 'savings_per_unit', 'category',
             'stock_quantity', 'availability', 'images', 'created_at',
         )
 
     def get_availability(self, obj):
         return 'in_stock' if obj.available_stock > 0 else 'out_of_stock'
 
-class CustomerRelatedProductSerializer(serializers.ModelSerializer):
+class CustomerRelatedProductSerializer(ProductPriceOutputMixin, serializers.ModelSerializer):
     category = CustomerProductCategorySerializer(read_only=True)
     images = ProductImageListSerializer(many=True, read_only=True)
     availability = serializers.SerializerMethodField()
+    discount_percentage = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
+    selling_price = serializers.SerializerMethodField()
+    savings_per_unit = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
-        fields = ('id', 'name', 'slug', 'price', 'category', 'availability', 'images')
+        fields = (
+            'id', 'name', 'slug', 'price', 'discount_percentage', 'selling_price',
+            'savings_per_unit', 'category', 'availability', 'images',
+        )
 
     def get_availability(self, obj):
         return 'in_stock' if obj.available_stock > 0 else 'out_of_stock'

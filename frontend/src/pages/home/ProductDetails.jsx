@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, ImageOff, RotateCcw, X } from "lucide-react"
 
 import MainLayout from "../../components/layout/MainLayout";
 import WishlistIconButton from "../../components/common/WishlistIconButton";
+import ProductPurchaseControls from "./ProductPurchaseControls.jsx";
 import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext.js";
 import { useWishlist } from "../../context/WishlistContext.js";
@@ -24,6 +25,12 @@ import {
 } from "../../utils/productImageViewer.js";
 import { toggleWishlistItem } from "../../utils/wishlistToggle.js";
 import { getCustomerStockMessage, getLowStockWarning } from "../../utils/customerStockMessage.js";
+import {
+    getBuyNowQuantityLimit,
+    getBuyNowReturnLocation,
+    isValidBuyNowQuantity,
+    submitBuyNowOnce,
+} from "../../utils/buyNow.js";
 
 import "./ProductDetails.css";
 
@@ -54,9 +61,22 @@ const getErrorMessage = (error) => {
     return data?.message || data?.detail || error.message || "Product details could not be loaded.";
 };
 
+const getCartActionErrorMessage = (error) => {
+    const data = error.response?.data;
+    const fieldErrors = data?.errors
+        ? Object.values(data.errors).flat().filter(Boolean).join(" ")
+        : "";
+    return fieldErrors || data?.message || data?.detail || error.message || "The cart could not be updated. Please try again.";
+};
+
 const readViewerViewport = () => (typeof window === "undefined"
     ? { width: 1024, height: 768 }
     : { width: window.innerWidth, height: window.innerHeight });
+
+const getQuantityFromSearch = (search) => {
+    const value = new URLSearchParams(search).get("quantity");
+    return /^\d+$/.test(value || "") && Number(value) >= 1 && Number(value) <= 99 ? value : "1";
+};
 
 function ProductImageFallback() {
     return (
@@ -116,6 +136,16 @@ function ProductDetails() {
     const [viewerNaturalSize, setViewerNaturalSize] = useState(null);
     const [viewerViewportSize, setViewerViewportSize] = useState(readViewerViewport);
     const [addPending, setAddPending] = useState(false);
+    const [cartAction, setCartAction] = useState("");
+    const [cartActionError, setCartActionError] = useState("");
+    const quantityRouteKey = `${slug}${location.search}`;
+    const [quantitySelection, setQuantitySelection] = useState(() => ({
+        routeKey: quantityRouteKey,
+        value: getQuantityFromSearch(location.search),
+    }));
+    const selectedQuantity = quantitySelection.routeKey === quantityRouteKey
+        ? quantitySelection.value
+        : getQuantityFromSearch(location.search);
     const addPendingRef = useRef(false);
     const [wishlistPending, setWishlistPending] = useState(false);
     const wishlistPendingRef = useRef(false);
@@ -155,6 +185,8 @@ function ProductDetails() {
         ? wishlistItems.find((item) => item.product_id === product.id)
         : null;
     const customerSession = isAuthenticated && user?.role === "customer";
+    const purchaseQuantityLimit = getBuyNowQuantityLimit(product);
+    const validSelectedQuantity = isValidBuyNowQuantity(product, selectedQuantity);
 
     useEffect(() => {
         viewerNavigationRef.current = { images, selectedIndex, slug };
@@ -175,21 +207,59 @@ function ProductDetails() {
             || addPendingRef.current
             || mutating
             || product.availability !== "in_stock"
+            || !validSelectedQuantity
         ) return;
 
         addPendingRef.current = true;
         setAddPending(true);
+        setCartAction("add");
+        setCartActionError("");
         try {
             await addAvailableProductToCart({
                 productId: product.id,
                 availability: product.availability,
+                quantity: Number(selectedQuantity),
                 addToCart: addItem,
             });
-        } catch {
-            // CartContext displays operation errors through the shared toast system.
+        } catch (error) {
+            setCartActionError(getCartActionErrorMessage(error));
         } finally {
             addPendingRef.current = false;
             setAddPending(false);
+            setCartAction("");
+        }
+    };
+
+    const handleBuyNow = async () => {
+        if (authLoading) return;
+        if (!product || !validSelectedQuantity) return;
+        if (isAuthenticated && user?.role === "admin") {
+            navigate("/admin/dashboard");
+            return;
+        }
+        if (!customerSession) {
+            navigate("/login", {
+                state: { from: getBuyNowReturnLocation(location, selectedQuantity) },
+            });
+            return;
+        }
+        if (mutating || addPendingRef.current) return;
+
+        setCartActionError("");
+        setAddPending(true);
+        setCartAction("buy");
+        try {
+            await submitBuyNowOnce(addPendingRef, {
+                product,
+                quantity: selectedQuantity,
+                addToCart: addItem,
+                navigate,
+            });
+        } catch (error) {
+            setCartActionError(getCartActionErrorMessage(error));
+        } finally {
+            setAddPending(false);
+            setCartAction("");
         }
     };
 
@@ -556,15 +626,19 @@ function ProductDetails() {
                                 ? "Currently unavailable"
                                 : getCustomerStockMessage(product.stock_quantity)}
                         </p>
-                        <button
-                            className="product-detail-add-button"
-                            type="button"
-                            onClick={handleAddToCart}
-                            disabled={authLoading || product.availability !== "in_stock" || addPending || mutating}
-                            aria-label={`Add ${product.name} to cart`}
-                        >
-                            {addPending ? "Adding…" : product.availability === "in_stock" ? "Add to cart" : "Out of stock"}
-                        </button>
+                        <ProductPurchaseControls
+                            productName={product.name}
+                            availability={product.availability}
+                            quantity={selectedQuantity}
+                            quantityLimit={purchaseQuantityLimit}
+                            quantityIsValid={validSelectedQuantity}
+                            busy={authLoading || addPending || mutating}
+                            pendingAction={cartAction}
+                            error={cartActionError}
+                            onQuantityChange={(value) => setQuantitySelection({ routeKey: quantityRouteKey, value })}
+                            onAddToCart={handleAddToCart}
+                            onBuyNow={handleBuyNow}
+                        />
                         {(!isAuthenticated || user?.role === "customer") && (
                             <WishlistIconButton
                                 className="product-detail-wishlist-button"

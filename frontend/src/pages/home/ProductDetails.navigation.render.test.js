@@ -11,6 +11,7 @@ let ProductDetails;
 let AuthContext;
 let CartContext;
 let WishlistContext;
+let ProductPurchaseControls;
 
 before(async () => {
     vite = await createServer({
@@ -23,11 +24,13 @@ before(async () => {
         { AuthContext },
         { CartContext },
         { WishlistContext },
+        { default: ProductPurchaseControls },
     ] = await Promise.all([
         vite.ssrLoadModule("/src/pages/home/ProductDetails.jsx"),
         vite.ssrLoadModule("/src/context/AuthContext.jsx"),
         vite.ssrLoadModule("/src/context/CartContext.js"),
         vite.ssrLoadModule("/src/context/WishlistContext.js"),
+        vite.ssrLoadModule("/src/pages/home/ProductPurchaseControls.jsx"),
     ]);
 });
 
@@ -68,4 +71,59 @@ test("direct and invalid Product Details navigation show a safe Back to Shop lin
         assert.match(markup, /href="\/shop"/);
         assert.match(markup, /Back to Shop/);
     }
+});
+
+test("product purchase controls show Buy Now and the selected quantity", () => {
+    const markup = renderToString(h(ProductPurchaseControls, {
+        productName: "Wooden Chair",
+        availability: "in_stock",
+        quantity: "3",
+        quantityLimit: 5,
+        quantityIsValid: true,
+        busy: false,
+        pendingAction: "",
+        error: "",
+        onQuantityChange() {},
+        onAddToCart() {},
+        onBuyNow() {},
+    }));
+    assert.match(markup, /Buy now/);
+    assert.match(markup, /aria-label="Buy Wooden Chair now"/);
+    assert.match(markup, /value="3"/);
+    assert.match(markup, /Maximum 5 per order/);
+});
+
+test("unavailable or invalid product quantity disables Buy Now", () => {
+    const markup = renderToString(h(ProductPurchaseControls, {
+        productName: "Wooden Chair",
+        availability: "out_of_stock",
+        quantity: "2",
+        quantityLimit: 0,
+        quantityIsValid: false,
+        busy: false,
+        pendingAction: "",
+        error: "",
+        onQuantityChange() {},
+        onAddToCart() {},
+        onBuyNow() {},
+    }));
+    assert.match(markup, /<button[^>]*disabled=""[^>]*aria-label="Buy Wooden Chair now"/);
+});
+
+test("cart API errors are presented as an accessible product action alert", () => {
+    const markup = renderToString(h(ProductPurchaseControls, {
+        productName: "Wooden Chair",
+        availability: "in_stock",
+        quantity: "1",
+        quantityLimit: 5,
+        quantityIsValid: true,
+        busy: false,
+        pendingAction: "",
+        error: "The product is no longer available.",
+        onQuantityChange() {},
+        onAddToCart() {},
+        onBuyNow() {},
+    }));
+    assert.match(markup, /role="alert"/);
+    assert.match(markup, /The product is no longer available\./);
 });

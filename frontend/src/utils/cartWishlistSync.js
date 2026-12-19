@@ -50,13 +50,22 @@ export async function addCartItemWithWishlistSync({
 export async function addAvailableProductToCart({
     productId,
     availability,
+    quantity = 1,
     addToCart,
 }) {
     if (availability !== "in_stock") {
         throw new Error("This product is not available to add to your cart.");
     }
+    if (
+        (typeof quantity === "string" && !/^\d+$/.test(quantity))
+        || !Number.isSafeInteger(Number(quantity))
+        || Number(quantity) < 1
+        || Number(quantity) > 99
+    ) {
+        throw new Error("Choose a valid product quantity.");
+    }
 
-    const cartResponse = await addToCart(productId, 1);
+    const cartResponse = await addToCart(productId, Number(quantity));
     if (!cartResponse) throw new Error("The cart could not be updated. Please try again.");
     return cartResponse;
 }

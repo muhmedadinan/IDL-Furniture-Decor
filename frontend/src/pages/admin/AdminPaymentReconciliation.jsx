@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
-import { getAdminPayment, getAdminPayments } from "../../services/adminPaymentService.js";
-import { formatAdminOrderNumber, formatPaymentStatus, getPaymentViewState, getReconciliationReasons } from "../../utils/adminPayments.js";
+import { getAdminPayment, getAdminPayments, reconcileAdminRefund } from "../../services/adminPaymentService.js";
+import { formatAdminOrderNumber, formatPaymentStatus, getPaymentViewState, getReconciliationReasons, getRefundReconciliationCandidate } from "../../utils/adminPayments.js";
+import { notifyError, notifySuccess } from "../../utils/notifications.js";
 import "./AdminPaymentReconciliation.css";
 
 const STATUS_FILTERS = [
@@ -44,7 +45,65 @@ function LifecycleSection({ title, records = [], render }) {
     return <section className="admin-payment-lifecycle-section"><h4>{title}</h4>{!records.length ? <p className="admin-payment-muted">No records.</p> : <ul>{records.map((item) => <li key={item.id}>{render(item)}</li>)}</ul>}</section>;
 }
 
-function PaymentDetails({ payment, loading, error, onClose }) {
+function PaymentDetails({ payment, loading, error, onClose, onRefresh }) {
+    const [confirmingRefund, setConfirmingRefund] = useState(false);
+    const [reconciling, setReconciling] = useState(false);
+    const [reconciliationError, setReconciliationError] = useState("");
+    const actionButtonRef = useRef(null);
+    const dialogRef = useRef(null);
+    const cancelButtonRef = useRef(null);
+    const requestInFlightRef = useRef(false);
+    const reconciliationCandidate = getRefundReconciliationCandidate(payment);
+
+    useEffect(() => {
+        if (!confirmingRefund) return undefined;
+        const returnFocus = actionButtonRef.current || document.activeElement;
+        cancelButtonRef.current?.focus();
+        const handleKeyDown = (event) => {
+            if (event.key === "Escape" && !requestInFlightRef.current) setConfirmingRefund(false);
+            if (event.key === "Tab") {
+                const controls = dialogRef.current?.querySelectorAll("button:not(:disabled)") || [];
+                const first = controls[0];
+                const last = controls[controls.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last?.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first?.focus();
+                }
+            }
+        };
+        document.addEventListener("keydown", handleKeyDown);
+        return () => {
+            document.removeEventListener("keydown", handleKeyDown);
+            returnFocus?.focus?.();
+        };
+    }, [confirmingRefund]);
+
+    const reconcileRefund = async () => {
+        if (!reconciliationCandidate || requestInFlightRef.current) return;
+        requestInFlightRef.current = true;
+        setReconciling(true);
+        setReconciliationError("");
+        try {
+            const response = await reconcileAdminRefund(reconciliationCandidate.id);
+            if (!response?.success) throw new Error(response?.message || "The existing refund could not be reconciled.");
+            setConfirmingRefund(false);
+            notifySuccess(response.message || "The existing refund was reconciled.");
+            await onRefresh?.(payment.id);
+        } catch (requestError) {
+            const message = requestError.response?.data?.message
+                || requestError.message
+                || "The existing refund could not be reconciled.";
+            setReconciliationError(message);
+            notifyError(message);
+        } finally {
+            requestInFlightRef.current = false;
+            setReconciling(false);
+        }
+    };
+
     if (loading) return <section className="admin-payment-detail" role="status">Loading payment details…</section>;
     if (error) return <section className="admin-payment-detail" role="alert"><p>{error}</p></section>;
     if (!payment) return null;
@@ -64,6 +123,26 @@ function PaymentDetails({ payment, loading, error, onClose }) {
             <LifecycleSection title="Refunds" records={payment.refunds} render={(item) => <><strong>{item.provider_refund_id || "Provider refund not assigned"}</strong><span>Reason: {item.reason_code}</span><span>{item.currency} {item.amount}</span><Status>{item.status}</Status><small>{formatDate(item.created_at)}</small></>} />
             <LifecycleSection title="Provider operations" records={payment.provider_operations} render={(item) => <><strong>{formatPaymentStatus(item.operation_type)}</strong><span>{item.provider_reference_id || "Provider reference not assigned"}</span><Status>{item.status}</Status>{item.safe_error_code && <span>Code: {item.safe_error_code}</span>}<small>Attempts: {item.attempt_count} · {formatDate(item.updated_at)}</small></>} />
             <LifecycleSection title="Webhook events" records={payment.webhook_events} render={(item) => <><strong>{item.event_type}</strong><span>Event {item.provider_event_id}</span><span>{item.provider_payment_id || item.provider_refund_id || "No provider reference"}</span><Status>{item.status}</Status>{item.safe_error_code && <span>Code: {item.safe_error_code}</span>}<small>{formatDate(item.received_at)}</small></>} />
+            {reconciliationCandidate && <div className="admin-payment-reconcile-action">
+                <button ref={actionButtonRef} type="button" className="admin-payment-reconcile-button" onClick={() => { setReconciliationError(""); setConfirmingRefund(true); }} disabled={reconciling}>
+                    Reconcile Refund
+                </button>
+                {reconciliationError && <p className="admin-payment-reconcile-error" role="alert">{reconciliationError}</p>}
+                {confirmingRefund && <div className="admin-payment-confirm-backdrop" onMouseDown={(event) => {
+                    if (event.target === event.currentTarget && !requestInFlightRef.current) setConfirmingRefund(false);
+                }}>
+                    <section ref={dialogRef} className="admin-payment-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="admin-refund-confirm-title" aria-describedby="admin-refund-confirm-message">
+                        <h3 id="admin-refund-confirm-title">Reconcile existing refund?</h3>
+                        <p id="admin-refund-confirm-message">This will verify the existing provider refund and matching webhook event. It will not submit another refund or change order inventory.</p>
+                        <div className="admin-payment-confirm-actions">
+                            <button ref={cancelButtonRef} type="button" onClick={() => setConfirmingRefund(false)} disabled={reconciling}>Cancel</button>
+                            <button type="button" className="is-primary" onClick={reconcileRefund} disabled={reconciling}>
+                                {reconciling ? "Reconciling…" : "Confirm Reconciliation"}
+                            </button>
+                        </div>
+                    </section>
+                </div>}
+            </div>}
         </section>
     );
 }
@@ -79,7 +158,7 @@ export function PaymentReconciliationContent({ loading, error, payments = [], se
                 <td><strong>{formatAdminOrderNumber(payment.order_number)}</strong></td><td>{formatDate(payment.created_at)}</td><td><Status>{payment.status}</Status></td><td><Status>{payment.payment_status}</Status></td><td>{payment.currency} {payment.payable_total_inclusive}</td><td>{payment.requires_reconciliation ? <span className="admin-payment-review">Manual review</span> : "—"}</td><td><button type="button" className="admin-payment-view-button" onClick={() => onSelect(payment.id)}>View details</button></td>
             </tr>)}</tbody></table></div>
             {pagination?.total_pages > 1 && <nav className="admin-payment-pagination" aria-label="Payment records pages"><button type="button" disabled={pagination.page <= 1} onClick={() => onPageChange(pagination.page - 1)}><ChevronLeft size={16} />Previous</button><span>Page {pagination.page} of {pagination.total_pages} · {pagination.count} records</span><button type="button" disabled={pagination.page >= pagination.total_pages} onClick={() => onPageChange(pagination.page + 1)}>Next<ChevronRight size={16} /></button></nav>}
-            <PaymentDetails payment={selectedPayment} loading={detailLoading} error={detailError} onClose={onCloseDetails} />
+            <PaymentDetails payment={selectedPayment} loading={detailLoading} error={detailError} onClose={onCloseDetails} onRefresh={onSelect} />
         </>
     );
 }
@@ -136,7 +215,7 @@ export default function AdminPaymentReconciliation() {
 
     return (
         <section className="admin-payment-page" aria-labelledby="admin-payment-title">
-            <div className="admin-payment-heading"><div><p className="admin-payment-eyebrow">PAYMENT OPERATIONS</p><h2 id="admin-payment-title">Payment &amp; Reconciliation</h2><p>Review payment attempts, captures, refunds and provider events. This page does not change payment records.</p></div></div>
+            <div className="admin-payment-heading"><div><p className="admin-payment-eyebrow">PAYMENT OPERATIONS</p><h2 id="admin-payment-title">Payment &amp; Reconciliation</h2><p>Review payment attempts, captures, refunds and provider events. Only explicitly eligible refund events can be reconciled here.</p></div></div>
             <form className="admin-payment-filters" onSubmit={applyFilters}>
                 <label className="admin-payment-search"><span>Order number</span><div><Search size={17} aria-hidden="true" /><input value={orderNumberInput} onChange={(event) => setOrderNumberInput(event.target.value)} placeholder="Search exact order number" /></div></label>
                 <label><span>Lifecycle status</span><select value={statusFilter} onChange={(event) => { setLoading(true); setPage(1); setStatusFilter(event.target.value); }}><option value="">All statuses</option>{STATUS_FILTERS.map(([type, value, label]) => <option key={type + "-" + value} value={type + "|" + value}>{label}</option>)}</select></label>

@@ -7,6 +7,57 @@ export function getReconciliationReasons(payment) {
     return Array.isArray(payment?.reconciliation_reasons) ? payment.reconciliation_reasons : [];
 }
 
+function amountToPaise(value) {
+    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value ?? ""));
+    if (!match) return null;
+    const paise = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
+    return Number.isSafeInteger(paise) ? paise : null;
+}
+
+export function getRefundReconciliationCandidate(payment) {
+    if (!payment?.requires_reconciliation) return null;
+
+    for (const refund of payment.refunds || []) {
+        if (!refund?.id || refund.provider !== "razorpay"
+            || !["requested", "processing", "succeeded"].includes(refund.status)) continue;
+
+        const operation = (payment.provider_operations || []).find((item) => (
+            item.refund_id === refund.id
+            && item.operation_type === "create_refund"
+            && item.status === "succeeded"
+            && typeof item.provider_reference_id === "string"
+            && item.provider_reference_id.length > 0
+            && (!refund.provider_refund_id || refund.provider_refund_id === item.provider_reference_id)
+        ));
+        if (!operation) continue;
+
+        const capture = (payment.payment_events || []).find((item) => (
+            item.id === refund.payment_event_id
+            && item.provider === "razorpay"
+            && typeof item.provider_capture_id === "string"
+            && item.provider_capture_id.length > 0
+        ));
+        if (!capture) continue;
+
+        const expectedPaise = amountToPaise(refund.amount);
+        const event = (payment.webhook_events || []).find((item) => (
+            item.event_type === "refund.processed"
+            && item.status === "reconciliation_required"
+            && item.provider_refund_id === operation.provider_reference_id
+            && item.provider_payment_id === capture.provider_capture_id
+            && item.amount_paise === expectedPaise
+            && item.currency === refund.currency
+        ));
+
+        if (event && (event.refund_id == null || event.refund_id === refund.id)
+            && (event.payment_event_id == null || event.payment_event_id === capture.id)
+            && (event.attempt_id == null || event.attempt_id === capture.attempt_id)) {
+            return refund;
+        }
+    }
+    return null;
+}
+
 export function formatAdminOrderNumber(value) {
     return value ? String(value) : "Order number unavailable";
 }
