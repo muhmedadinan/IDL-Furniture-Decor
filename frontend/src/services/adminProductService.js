@@ -7,6 +7,7 @@ export const getAdminProducts = async ({
     category = "",
     isPublished = "",
     stockStatus = "",
+    signal,
 } = {}) => {
     const params = { page, page_size: pageSize };
     const normalizedSearch = search.trim();
@@ -16,7 +17,10 @@ export const getAdminProducts = async ({
     if (isPublished !== "") params.is_published = isPublished;
     if (stockStatus !== "") params.stock_status = stockStatus;
 
-    return (await api.get("admin/products/", { params })).data;
+    return (await api.get("admin/products/", {
+        params,
+        ...(signal ? { signal } : {}),
+    })).data;
 };
 
 export const createAdminProduct = async (productData, images) => {

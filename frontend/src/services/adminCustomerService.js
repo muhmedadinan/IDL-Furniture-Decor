@@ -4,7 +4,7 @@ const getCustomerPath = (customerId) => (
     `admin/customers/${encodeURIComponent(customerId)}/`
 );
 
-export const getAdminCustomers = async ({ page = 1, pageSize = 10, search = "" } = {}) => {
+export const getAdminCustomers = async ({ page = 1, pageSize = 10, search = "", signal } = {}) => {
     const params = {
         page,
         page_size: pageSize,
@@ -15,7 +15,10 @@ export const getAdminCustomers = async ({ page = 1, pageSize = 10, search = "" }
         params.search = normalizedSearch;
     }
 
-    return (await api.get("admin/customers/", { params })).data;
+    return (await api.get("admin/customers/", {
+        params,
+        ...(signal ? { signal } : {}),
+    })).data;
 };
 
 export const getAdminCustomer = async (customerId) => (

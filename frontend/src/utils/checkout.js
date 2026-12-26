@@ -17,8 +17,51 @@ export function checkoutTotalPaise(subtotal, shipping) {
         : subtotalPaise + shippingPaise;
 }
 
+export function walletCanCoverCheckout(availableBalance, totalPaise) {
+    const availablePaise = decimalToPaise(availableBalance);
+    return Number.isSafeInteger(totalPaise)
+        && totalPaise > 0
+        && availablePaise !== null
+        && availablePaise >= totalPaise;
+}
+
+export function checkoutWalletContributionError({
+    paymentMethod,
+    contributionPaise,
+    contributionError = "",
+    totalPaise,
+    availableBalancePaise,
+    walletLoaded,
+    hasActiveIntent = false,
+}) {
+    if (!["razorpay", "cod"].includes(paymentMethod) || contributionPaise === 0) return "";
+    if (contributionError) return contributionError;
+    if (hasActiveIntent) return "";
+    if (!walletLoaded) return "Load your Wallet balance before entering a contribution.";
+    if (!Number.isSafeInteger(contributionPaise) || contributionPaise < 0) {
+        return "Enter a valid Wallet amount.";
+    }
+    if (!Number.isSafeInteger(totalPaise) || contributionPaise > totalPaise) {
+        return "Wallet contribution cannot exceed the estimated checkout total.";
+    }
+    if (paymentMethod === "razorpay" && contributionPaise >= totalPaise) {
+        return "Wallet contribution must be less than the estimated total so Razorpay has an amount to charge.";
+    }
+    if (
+        !Number.isSafeInteger(availableBalancePaise)
+        || contributionPaise > availableBalancePaise
+    ) {
+        return "Contribution exceeds your available Wallet balance.";
+    }
+    return "";
+}
+
 export function isCodEligible(totalPaise) {
     return Number.isSafeInteger(totalPaise) && totalPaise <= COD_MAX_TOTAL_PAISE;
+}
+
+export function isValidCheckoutOrderId(value) {
+    return Number.isSafeInteger(value) && value > 0;
 }
 
 export function checkoutCreationConfirmation(order) {

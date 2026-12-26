@@ -4,7 +4,7 @@ const getCategoryPath = (categoryId) => (
     `admin/categories/${encodeURIComponent(categoryId)}/`
 );
 
-export const getAdminCategories = async ({ page = 1, pageSize = 10, search = "" } = {}) => {
+export const getAdminCategories = async ({ page = 1, pageSize = 10, search = "", signal } = {}) => {
     const params = {
         page,
         page_size: pageSize,
@@ -15,7 +15,10 @@ export const getAdminCategories = async ({ page = 1, pageSize = 10, search = "" 
         params.search = normalizedSearch;
     }
 
-    return (await api.get("admin/categories/", { params })).data;
+    return (await api.get("admin/categories/", {
+        params,
+        ...(signal ? { signal } : {}),
+    })).data;
 };
 
 export const getAdminCategory = async (categoryId) => (

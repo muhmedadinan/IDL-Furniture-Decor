@@ -180,6 +180,30 @@ describe("shared API JWT refresh", () => {
         assert.equal(sessionStorage.getItem("refresh_token"), "rotated-wishlist-refresh");
     });
 
+    test("customer Wallet requests refresh and retry through the shared flow", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        const seenAuthorization = [];
+        axios.post = async () => {
+            refreshCalls += 1;
+            return { data: { access: "fresh-wallet-access", refresh: "rotated-wallet-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            const authorization = config.headers.get("Authorization");
+            seenAuthorization.push(authorization);
+            if (authorization === "Bearer expired-access") throw unauthorized(config);
+            return { status: 200, statusText: "OK", headers: {}, config, data: { success: true } };
+        };
+
+        const response = await api.get("wallet/");
+
+        assert.equal(response.data.success, true);
+        assert.equal(refreshCalls, 1);
+        assert.ok(seenAuthorization.includes("Bearer expired-access"));
+        assert.ok(seenAuthorization.includes("Bearer fresh-wallet-access"));
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-wallet-refresh");
+    });
+
     test("customer checkout and order requests refresh through the shared flow", async () => {
         setCustomerSession();
         let refreshCalls = 0;
@@ -243,5 +267,118 @@ describe("shared API JWT refresh", () => {
         assert.equal(sessionStorage.getItem("refresh_token"), null);
         assert.equal(sessionStorage.getItem("auth_expired_message"), "Your session is no longer valid. Please sign in again.");
         assert.equal(window.location.assignedPath, "/login");
+    });
+
+    test("customer coupon preview succeeds with a valid access token without refreshing", async () => {
+        sessionStorage.setItem("access_token", "valid-access");
+        sessionStorage.setItem("refresh_token", "valid-refresh");
+        sessionStorage.setItem("user", JSON.stringify({ role: "customer" }));
+        let refreshCalls = 0;
+        let seenAuthorization;
+        axios.post = async () => { refreshCalls += 1; throw new Error("must not refresh"); };
+        api.defaults.adapter = async (config) => {
+            seenAuthorization = config.headers.get("Authorization");
+            return {
+                status: 200,
+                statusText: "OK",
+                headers: {},
+                config,
+                data: { success: true, coupon: { code: "SAVE10", discount_amount: "500.00" } },
+            };
+        };
+
+        const response = await api.post("coupons/preview/", { coupon_code: "SAVE10" });
+
+        assert.equal(response.data.success, true);
+        assert.equal(seenAuthorization, "Bearer valid-access");
+        assert.equal(refreshCalls, 0);
+    });
+
+    test("customer coupon preview refreshes an expired access token and retries once", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        const seenAuthorization = [];
+        axios.post = async (url, body) => {
+            refreshCalls += 1;
+            assert.equal(url, "http://api.test/api/token/refresh/");
+            assert.equal(body.refresh, "valid-refresh");
+            return { data: { access: "fresh-coupon-access", refresh: "rotated-coupon-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            const authorization = config.headers.get("Authorization");
+            seenAuthorization.push(authorization);
+            if (authorization === "Bearer expired-access") throw unauthorized(config);
+            return {
+                status: 200,
+                statusText: "OK",
+                headers: {},
+                config,
+                data: { success: true, coupon: { code: "SAVE10", discount_amount: "500.00" } },
+            };
+        };
+
+        const response = await api.post("coupons/preview/", { coupon_code: "SAVE10" });
+
+        assert.equal(response.data.success, true);
+        assert.equal(refreshCalls, 1);
+        assert.deepEqual(seenAuthorization, ["Bearer expired-access", "Bearer fresh-coupon-access"]);
+        assert.equal(sessionStorage.getItem("refresh_token"), "rotated-coupon-refresh");
+    });
+
+    test("customer coupon preview refresh failure clears the session and redirects to login", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        axios.post = async () => {
+            refreshCalls += 1;
+            throw new Error("refresh rejected");
+        };
+        api.defaults.adapter = async (config) => { throw unauthorized(config); };
+
+        await assert.rejects(api.post("coupons/preview/", { coupon_code: "SAVE10" }));
+
+        assert.equal(refreshCalls, 1);
+        assert.equal(sessionStorage.getItem("access_token"), null);
+        assert.equal(sessionStorage.getItem("refresh_token"), null);
+        assert.equal(window.location.assignedPath, "/login");
+    });
+
+    test("customer coupon preview does not refresh a genuine 403 response and redirects to login", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        axios.post = async () => { refreshCalls += 1; throw new Error("must not refresh"); };
+        api.defaults.adapter = async (config) => {
+            const response = {
+                status: 403,
+                statusText: "Forbidden",
+                headers: {},
+                config,
+                data: { detail: "Forbidden" },
+            };
+            throw new axios.AxiosError("Forbidden", "ERR_BAD_REQUEST", config, null, response);
+        };
+
+        await assert.rejects(api.post("coupons/preview/", { coupon_code: "SAVE10" }));
+
+        assert.equal(refreshCalls, 0);
+        assert.equal(window.location.assignedPath, "/login");
+    });
+
+    test("customer coupon preview does not retry indefinitely when the retried request still returns 401", async () => {
+        setCustomerSession();
+        let refreshCalls = 0;
+        let requestCalls = 0;
+        axios.post = async () => {
+            refreshCalls += 1;
+            return { data: { access: "still-rejected-access", refresh: "rotated-refresh" } };
+        };
+        api.defaults.adapter = async (config) => {
+            requestCalls += 1;
+            throw unauthorized(config);
+        };
+
+        await assert.rejects(api.post("coupons/preview/", { coupon_code: "SAVE10" }));
+
+        assert.equal(refreshCalls, 1);
+        assert.equal(requestCalls, 2);
     });
 });

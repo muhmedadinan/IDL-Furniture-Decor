@@ -1,6 +1,58 @@
+const inrFormatter = new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+});
+
 export function formatPaymentStatus(status) {
     if (!status) return "Unavailable";
     return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+export function formatPaymentMethodLabel(method) {
+    if (method === "cod") return "Cash on Delivery";
+    if (method === "razorpay") return "Razorpay";
+    if (method === "wallet") return "Wallet";
+    return formatPaymentStatus(method);
+}
+
+export function formatPaymentCurrency(amount, currency = "INR") {
+    const numeric = Number(amount);
+    if (!Number.isFinite(numeric)) return "—";
+    if (!currency || currency === "INR") return inrFormatter.format(numeric);
+    return `${currency} ${numeric.toFixed(2)}`;
+}
+
+export function getPaymentOrderCode(payment) {
+    if (payment?.id) return `ORD-${payment.id}`;
+    return formatAdminOrderNumber(payment?.order_number);
+}
+
+export function getPaymentReferenceLine(payment) {
+    if (!payment) return "—";
+    if (payment.payment_method === "cod") {
+        const prefix = `PAY-${payment.id}`;
+        const statusRef = payment.cod_collected_at
+            ? `COD-DEL-${payment.id}`
+            : (payment.status === "cancelled" ? "CANCELLED" : "Awaiting collection");
+        return `${prefix} · ${statusRef}`;
+    }
+    if (payment.payment_method === "wallet") {
+        return `PAY-${payment.id} · WAL-${payment.id}`;
+    }
+    const providerRef = payment.provider_capture_id
+        || payment.provider_order_id
+        || "No provider ref";
+    return `PAY-${payment.id} · ${providerRef}`;
+}
+
+export function getPaymentStatusTone(status) {
+    if (status === "paid") return "paid";
+    if (status === "pending" || status === "authorized" || status === "refund_pending") return "pending";
+    if (status === "refunded" || status === "partially_refunded") return "refunded";
+    if (status === "failed") return "failed";
+    return "neutral";
 }
 
 export function getReconciliationReasons(payment) {

@@ -9,8 +9,8 @@ import {
     toggleProductImageViewerZoom,
 } from "./productImageViewer.js";
 
-const productDetails = readFileSync(new URL("../pages/home/ProductDetails.jsx", import.meta.url), "utf8");
-const productDetailsCss = readFileSync(new URL("../pages/home/ProductDetails.css", import.meta.url), "utf8");
+const productDetails = readFileSync(new URL("../features/products/pages/ProductDetails.jsx", import.meta.url), "utf8");
+const productDetailsCss = readFileSync(new URL("../features/products/pages/ProductDetails.css", import.meta.url), "utf8");
 
 test("selected main image opens the viewer with its original selected URL", () => {
     assert.match(productDetails, /className="product-detail-image-trigger"[\s\S]*?onClick=\{\(\) => \{[\s\S]*?setZoomOpen\(true\)/);

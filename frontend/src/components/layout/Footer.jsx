@@ -70,17 +70,17 @@ function Footer() {
 
           <p>
             <MapPin />
-            Your business address
+            MG Road Design Pavilion, Kochi, Kerala 682016
           </p>
 
           <p>
             <Phone />
-            Your contact number
+            +91 484 555 0194
           </p>
 
           <p>
             <Mail />
-            support@example.com
+            hello@idlfurniture.example
           </p>
         </div>
 

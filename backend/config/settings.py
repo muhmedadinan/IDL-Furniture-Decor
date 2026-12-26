@@ -288,14 +288,25 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
 
     # Local apps
-    'accounts',
+    'apps.auth',
+    'apps.profile.apps.ProfileConfig',
+    'apps.addresses.apps.AddressesConfig',
     'common',
-    'catalog',
-    'inventory',
-    'orders',
-    'payments',
-    'cart',
-    'wishlist',
+    'apps.category.apps.CategoryConfig',
+    'apps.products',
+    'apps.inventory',
+    'apps.orders',
+    'apps.invoices.apps.InvoicesConfig',
+    'apps.checkout.apps.CheckoutConfig',
+    'apps.payments',
+    'apps.wallet',
+    'apps.coupons',
+    'apps.offers.apps.OffersConfig',
+    'apps.returns_refunds.apps.ReturnsRefundsConfig',
+    'apps.dashboard.apps.DashboardConfig',
+    'apps.settings.apps.SettingsConfig',
+    'apps.cart',
+    'apps.wishlist',
 
     # Third-party apps
     'rest_framework',
@@ -427,6 +438,7 @@ CORS_ALLOWED_ORIGINS = _environment_list(
     if DJANGO_ENV == 'development'
     else (),
 )
+CORS_EXPOSE_HEADERS = ['X-Invoice-Number', 'Content-Disposition']
 CSRF_TRUSTED_ORIGINS = _environment_list('CSRF_TRUSTED_ORIGINS')
 
 # Configure JWT authentication
