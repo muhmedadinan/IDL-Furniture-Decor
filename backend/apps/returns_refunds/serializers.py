@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from apps.cart.serializers import reject_unknown_fields
+from common.serializers import reject_unknown_fields
 from .models import CustomerRefundRequest
 
 

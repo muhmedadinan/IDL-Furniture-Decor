@@ -11,7 +11,7 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from apps.auth.models import User
-from apps.products.constants import MAX_CART_ITEM_QUANTITY
+from common.constants import MAX_CART_ITEM_QUANTITY
 from apps.category.models import Category
 from apps.products.models import Product, ProductImage
 from apps.wishlist.models import Wishlist, WishlistItem

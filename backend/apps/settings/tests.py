@@ -18,7 +18,8 @@ from apps.auth.models import User
 from apps.category.models import Category
 from apps.invoices.services import get_or_issue_invoice_for_customer
 from apps.orders.services import create_cod_order_with_items
-from apps.products.models import CommerceConfiguration, Product
+from apps.orders.models import CommerceConfiguration
+from apps.products.models import Product
 from apps.settings.models import REQUIRED_INVOICE_SELLER_FIELDS, StoreConfiguration
 from apps.settings.serializers import AdminStoreConfigurationSerializer
 

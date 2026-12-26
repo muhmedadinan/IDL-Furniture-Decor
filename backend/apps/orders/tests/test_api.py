@@ -15,14 +15,11 @@ from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.category.models import Category
 from apps.checkout.models import CheckoutIntent
-from apps.orders.models import Order, OrderItem, OrderStatusHistory
+from apps.orders.models import CommerceConfiguration, Order, OrderItem, OrderStatusHistory
 from apps.returns_refunds.models import CustomerRefundRequest
 from apps.inventory.models import InventoryMovement
 
-from apps.products.models import (
-    CommerceConfiguration,
-    Product,
-)
+from apps.products.models import Product
 from apps.payments.models import PaymentAttempt, Refund
 from apps.wallet.models import WalletHold, WalletTransaction
 from apps.wallet.services import credit_wallet, debit_wallet

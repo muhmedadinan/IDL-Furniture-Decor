@@ -11,13 +11,10 @@ from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.category.models import Category
 from apps.checkout.services import create_order_from_cart
-from apps.orders.models import Order, OrderItem, OrderStatusHistory
-from apps.products.models import (
-    CommerceConfiguration,
-    Product,
-)
+from apps.orders.models import CommerceConfiguration, Order, OrderItem, OrderStatusHistory
+from apps.products.models import Product
 from apps.products.pricing import calculate_product_price
-from apps.products.services import _snapshots
+from apps.orders.services import _snapshots
 from apps.wallet.models import WalletTransaction
 from apps.wallet.services import credit_wallet
 from apps.payments.models import (

@@ -6,7 +6,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
-from apps.products.constants import MAX_CART_ITEM_QUANTITY
+from common.constants import MAX_CART_ITEM_QUANTITY
 
 
 class CheckoutIntentQuerySet(models.QuerySet):

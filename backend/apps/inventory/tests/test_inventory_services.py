@@ -12,15 +12,12 @@ from rest_framework.test import APIClient
 from apps.addresses.models import Address
 from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
-from apps.orders.models import Order
+from apps.orders.models import CommerceConfiguration, Order
 from apps.returns_refunds.models import CustomerRefundRequest
 from apps.inventory.models import InventoryMovement
 
 from apps.category.models import Category
-from .models import (
-    CommerceConfiguration,
-    Product,
-)
+from apps.products.models import Product
 from apps.payments.models import (
     PaymentAttempt,
     PaymentEvent,

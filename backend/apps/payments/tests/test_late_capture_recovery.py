@@ -10,9 +10,9 @@ from django.utils import timezone
 from apps.addresses.models import Address
 from apps.auth.models import User
 from apps.category.models import Category
-from apps.products.models import CommerceConfiguration, Product
+from apps.products.models import Product
 from apps.inventory.models import InventoryMovement
-from apps.orders.models import Order
+from apps.orders.models import CommerceConfiguration, Order
 from apps.payments.models import PaymentAttempt, PaymentEvent, Refund
 from apps.payments.razorpay_provider import RazorpayTransportError
 from apps.payments.tests.helpers import create_legacy_pending_order

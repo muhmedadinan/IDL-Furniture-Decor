@@ -20,8 +20,8 @@ from rest_framework.test import APIClient
 
 from apps.auth.models import User
 from apps.category.models import Category
+from common.constants import MAX_CART_ITEM_QUANTITY
 from apps.products.constants import (
-    MAX_CART_ITEM_QUANTITY,
     MAX_PRODUCT_IMAGES,
     MAX_PRODUCT_IMAGE_SIZE,
 )

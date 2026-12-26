@@ -14,7 +14,7 @@ from apps.addresses.models import Address
 from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.category.models import Category
-from apps.products.models import CommerceConfiguration, Product
+from apps.products.models import Product
 from apps.coupons.models import Coupon
 from apps.coupons.services import calculate_coupon_discount
 from apps.inventory.models import InventoryMovement
@@ -25,7 +25,7 @@ from apps.checkout.services import (
     cancel_checkout_intent,
     create_order_from_cart,
 )
-from apps.orders.models import Order, OrderItem
+from apps.orders.models import CommerceConfiguration, Order, OrderItem
 from apps.payments.models import PaymentAttempt, PaymentEvent
 from apps.payments.services import record_verified_checkout_intent_capture
 from apps.wallet.models import Wallet, WalletHold, WalletTransaction

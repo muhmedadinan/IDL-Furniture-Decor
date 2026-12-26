@@ -114,7 +114,7 @@ def create_order_from_cart(*, customer, delivery_address, payment_method,
             buy_now_item=normalized_buy_now,
         )
     from apps.orders.services import _create_order
-    from apps.products.services import get_order_shipping_amount_inclusive
+    from apps.orders.services import get_order_shipping_amount_inclusive
     from apps.wallet.services import InsufficientWalletBalance
 
     wallet_amount = _money(wallet_amount_inclusive, 'wallet_amount_inclusive')
@@ -318,7 +318,7 @@ def create_checkout_intent_from_cart(*, customer, delivery_address, payment_meth
                                      idempotency_key=None, shipping_amount_inclusive=None,
                                      buy_now_item=None):
     """Snapshot a cart or isolated Buy Now item without creating an Order or reserving stock."""
-    from apps.products.services import get_order_shipping_amount_inclusive, _validate_quantity
+    from apps.orders.services import get_order_shipping_amount_inclusive, _validate_quantity
     from apps.products.pricing import calculate_product_price
     from apps.inventory.services import _lock_products
     from apps.checkout.models import CheckoutIntent, CheckoutIntentItem
@@ -598,7 +598,7 @@ def cancel_checkout_intent(*, intent_id, customer, using='default'):
 
 def fulfill_checkout_intent(*, intent_id, payment_event_id=None, using='default'):
     """Atomically recheck all stock, create exactly one Order, or compensate capture."""
-    from apps.products.constants import MAX_CART_ITEM_QUANTITY
+    from common.constants import MAX_CART_ITEM_QUANTITY
     from apps.category.models import Category
     from apps.products.models import Product
     from apps.checkout.models import CheckoutIntent, CheckoutIntentItem

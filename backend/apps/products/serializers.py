@@ -6,7 +6,8 @@ from rest_framework import serializers
 from apps.category.models import Category
 from apps.category.serializers import CustomerProductCategorySerializer
 
-from .constants import MAX_CART_ITEM_QUANTITY, MAX_PRODUCT_IMAGES
+from common.constants import MAX_CART_ITEM_QUANTITY
+from .constants import MAX_PRODUCT_IMAGES
 from .image_processing import validate_product_image
 from .models import Product, ProductImage
 

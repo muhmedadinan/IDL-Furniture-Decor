@@ -10,9 +10,9 @@ from rest_framework.views import APIView
 
 from apps.auth.permissions import IsAdminUser, IsCustomerUser
 from apps.cart.models import Cart
-from apps.cart.serializers import is_customer_visible_product
+from apps.products.visibility import is_customer_visible_product
 from apps.offers.services import resolve_product_unit_pricing
-from apps.products.services import (
+from apps.orders.services import (
     CommerceConfigurationUnavailable,
     get_order_shipping_amount_inclusive,
 )

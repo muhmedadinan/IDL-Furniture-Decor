@@ -5,10 +5,6 @@ from apps.checkout.views import (
     CustomerCheckoutIntentCancelAPIView,
     CustomerOrderListCreateAPIView,
 )
-from apps.payments.razorpay_views import (
-    CustomerRazorpayIntentOrderAPIView,
-    CustomerRazorpayIntentVerificationAPIView,
-)
 
 
 urlpatterns = [
@@ -22,15 +18,5 @@ urlpatterns = [
         'checkout-intents/<int:intent_id>/cancel/',
         CustomerCheckoutIntentCancelAPIView.as_view(),
         name='customer-checkout-intent-cancel',
-    ),
-    path(
-        'checkout-intents/<int:intent_id>/razorpay/order/',
-        CustomerRazorpayIntentOrderAPIView.as_view(),
-        name='customer-razorpay-intent-order-create',
-    ),
-    path(
-        'checkout-intents/<int:intent_id>/razorpay/verify/',
-        CustomerRazorpayIntentVerificationAPIView.as_view(),
-        name='customer-razorpay-intent-payment-verify',
     ),
 ]

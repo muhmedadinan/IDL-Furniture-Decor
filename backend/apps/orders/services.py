@@ -10,8 +10,52 @@ from django.utils import timezone
 
 from apps.addresses.models import Address
 from apps.payments.models import PaymentAttempt, PaymentEvent, PaymentProviderOperation, Refund
-from apps.orders.models import Order
+from apps.orders.models import CommerceConfiguration, Order
+from common.constants import MAX_CART_ITEM_QUANTITY
 from common.money import CENT, _money
+
+
+class CommerceConfigurationUnavailable(Exception):
+    """Raised when the required singleton shipping configuration is missing."""
+
+
+def get_order_shipping_amount_inclusive(*, using='default', lock=False):
+    """Read the persisted GST-inclusive shipping amount, optionally with a row lock."""
+    configuration = CommerceConfiguration.objects.using(using)
+    if lock:
+        configuration = configuration.select_for_update()
+    try:
+        return configuration.get(
+            pk=CommerceConfiguration.SINGLETON_PK,
+        ).shipping_amount_inclusive
+    except CommerceConfiguration.DoesNotExist as exc:
+        raise CommerceConfigurationUnavailable from exc
+
+
+def _validate_quantity(product, quantity):
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+        raise ValidationError({'quantity': 'Quantity must be a positive integer.'})
+    if quantity > min(MAX_CART_ITEM_QUANTITY, product.maximum_quantity_per_customer):
+        raise ValidationError({
+            'quantity': f'Quantity cannot exceed this product limit of {min(MAX_CART_ITEM_QUANTITY, product.maximum_quantity_per_customer)} per order.'
+        })
+    if quantity > product.available_stock:
+        raise ValidationError({'quantity': f'Only {product.available_stock} unit(s) are currently available.'})
+
+
+def _snapshots(customer, address):
+    if address.user_id != customer.pk:
+        raise ValidationError({'delivery_address': 'Select one of your saved delivery addresses.'})
+    return {
+        'customer_name_snapshot': address.full_name,
+        'customer_mobile_snapshot': address.phone_number,
+        'delivery_address_line_1_snapshot': address.address_line_1,
+        'delivery_address_line_2_snapshot': address.address_line_2,
+        'delivery_city_snapshot': address.city,
+        'delivery_state_snapshot': address.state,
+        'delivery_postal_code_snapshot': address.postal_code,
+        'delivery_country_snapshot': address.country,
+    }
 
 
 class CancellationRefundConflict(ValidationError):
@@ -25,9 +69,8 @@ def _create_order(*, customer, address, payment_method, shipping_amount_inclusiv
     from apps.inventory.models import InventoryMovement
     from apps.inventory.services import _lock_products, _movement
     from apps.orders.models import OrderItem, OrderStatusHistory
-    from apps.products.constants import MAX_COD_ORDER_TOTAL
+    from apps.orders.constants import MAX_COD_ORDER_TOTAL
     from apps.products.pricing import calculate_product_price
-    from apps.products.services import _snapshots, _validate_quantity
 
     shipping = _money(shipping_amount_inclusive, 'shipping_amount_inclusive')
     if payment_method != Order.PaymentMethod.COD:

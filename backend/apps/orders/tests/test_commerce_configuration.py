@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from apps.auth.models import User
 
-from apps.products.models import CommerceConfiguration
+from apps.orders.models import CommerceConfiguration
 
 
 class AdminCommerceConfigurationAPITests(TestCase):

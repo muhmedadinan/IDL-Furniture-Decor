@@ -2,8 +2,8 @@ from decimal import Decimal, ROUND_HALF_EVEN
 
 from rest_framework import serializers
 
-from apps.cart.serializers import reject_unknown_fields
-from apps.products.constants import CUSTOMER_CANCELLATION_REASONS
+from common.serializers import reject_unknown_fields
+from apps.orders.constants import CUSTOMER_CANCELLATION_REASONS
 from .models import Order, OrderItem, OrderStatusHistory
 
 

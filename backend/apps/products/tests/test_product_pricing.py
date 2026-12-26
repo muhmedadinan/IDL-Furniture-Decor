@@ -14,9 +14,9 @@ from apps.auth.models import User
 
 from apps.cart.serializers import serialize_cart
 from apps.cart.models import Cart, CartItem
-from apps.orders.models import OrderItem
+from apps.orders.models import CommerceConfiguration, OrderItem
 from apps.category.models import Category
-from apps.products.models import CommerceConfiguration, Product
+from apps.products.models import Product
 from apps.products.pricing import calculate_product_price, discounted_price_expression
 from apps.products.serializers import ProductSerializer
 from apps.payments.tests.helpers import create_legacy_pending_order

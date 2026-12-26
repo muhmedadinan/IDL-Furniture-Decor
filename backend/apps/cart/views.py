@@ -12,7 +12,7 @@ from .serializers import (
     UpdateCartItemSerializer,
     serialize_cart,
 )
-from apps.products.constants import MAX_CART_ITEM_QUANTITY
+from common.constants import MAX_CART_ITEM_QUANTITY
 from .models import Cart, CartItem
 from apps.products.models import Product
 from apps.wishlist.models import WishlistItem

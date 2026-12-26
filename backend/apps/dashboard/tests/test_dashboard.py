@@ -12,7 +12,7 @@ from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.coupons.models import Coupon
 from apps.offers.models import Offer
-from apps.orders.models import Order, OrderItem, OrderStatusHistory
+from apps.orders.models import CommerceConfiguration, Order, OrderItem, OrderStatusHistory
 from apps.returns_refunds.models import CustomerRefundRequest
 from apps.checkout.services import create_order_from_cart
 from apps.payments.models import PaymentEvent, Refund
@@ -21,7 +21,7 @@ from apps.payments.services import (
     record_verified_refund_completion,
 )
 from apps.category.models import Category
-from apps.products.models import CommerceConfiguration, Product
+from apps.products.models import Product
 from apps.wallet.models import WalletTransaction
 from apps.wallet.services import credit_wallet
 

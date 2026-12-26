@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.auth.permissions import IsAdminUser
-from apps.cart.serializers import reject_unknown_fields
+from common.serializers import reject_unknown_fields
 from apps.payments.models import (
     PaymentAttempt,
     PaymentEvent,

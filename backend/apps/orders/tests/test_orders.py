@@ -12,7 +12,7 @@ from apps.auth.models import User
 from apps.category.models import Category
 from apps.orders.models import Order, OrderItem, OrderStatusHistory
 
-from apps.products.constants import MAX_COD_ORDER_TOTAL
+from apps.orders.constants import MAX_COD_ORDER_TOTAL
 from apps.products.models import (
     Product,
 )

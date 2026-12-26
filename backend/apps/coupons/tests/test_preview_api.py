@@ -9,7 +9,8 @@ from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.category.models import Category
 from apps.coupons.models import Coupon
-from apps.products.models import CommerceConfiguration, Product
+from apps.orders.models import CommerceConfiguration
+from apps.products.models import Product
 
 
 class CustomerCouponPreviewAPITests(TestCase):

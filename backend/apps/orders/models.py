@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 from django.conf import settings
@@ -8,7 +8,66 @@ from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from apps.products.constants import MAX_CART_ITEM_QUANTITY, MAX_COD_ORDER_TOTAL
+from common.constants import MAX_CART_ITEM_QUANTITY
+from apps.orders.constants import MAX_COD_ORDER_TOTAL
+
+
+class CommerceConfiguration(models.Model):
+    SINGLETON_PK = 1
+
+    id = models.PositiveSmallIntegerField(
+        primary_key=True,
+        default=SINGLETON_PK,
+        editable=False,
+    )
+    shipping_amount_inclusive = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('50.00'),
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'catalog_commerceconfiguration'
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(id=1),
+                name='catalog_commerce_config_one',
+            ),
+            models.CheckConstraint(
+                condition=Q(shipping_amount_inclusive__gte=Decimal('0.00')),
+                name='catalog_commerce_ship_nonneg',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.shipping_amount_inclusive is not None:
+            try:
+                amount = Decimal(str(self.shipping_amount_inclusive))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValidationError({
+                    'shipping_amount_inclusive': 'Enter a valid shipping amount.',
+                }) from exc
+            if not amount.is_finite() or amount < 0 or amount.as_tuple().exponent < -2:
+                raise ValidationError({
+                    'shipping_amount_inclusive': (
+                        'Shipping must be nonnegative with no more than two decimal places.'
+                    ),
+                })
+
+    def save(self, *args, **kwargs):
+        self.pk = self.SINGLETON_PK
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('The commerce configuration cannot be deleted.')
+
+    def __str__(self):
+        return 'Commerce configuration'
+
 
 class OrderQuerySet(models.QuerySet):
     SNAPSHOT_FIELDS = {

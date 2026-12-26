@@ -3,7 +3,8 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from apps.category.serializers import CustomerProductCategorySerializer
-from apps.products.constants import MAX_CART_ITEM_QUANTITY
+from common.constants import MAX_CART_ITEM_QUANTITY
+from common.serializers import reject_unknown_fields
 from .models import CartItem
 from apps.products.models import Product
 from apps.offers.services import resolve_product_unit_pricing
@@ -11,15 +12,7 @@ from apps.products.pricing import calculate_product_price
 from apps.products.serializers import (
     ProductImageListSerializer,
 )
-
-
-def is_customer_visible_product(product):
-    return bool(
-        product.is_published
-        and not product.is_deleted
-        and product.category.is_active
-        and not product.category.is_deleted
-    )
+from apps.products.visibility import is_customer_visible_product
 
 
 class CartProductSerializer(serializers.ModelSerializer):
@@ -170,16 +163,6 @@ class UpdateCartItemSerializer(serializers.Serializer):
     def validate(self, attrs):
         reject_unknown_fields(self.initial_data, {'quantity'})
         return attrs
-
-
-def reject_unknown_fields(data, allowed_fields):
-    if hasattr(data, 'keys'):
-        unknown_fields = set(data.keys()) - allowed_fields
-        if unknown_fields:
-            raise serializers.ValidationError({
-                field: ['Unknown or unsupported field.']
-                for field in sorted(unknown_fields)
-            })
 
 
 def serialize_cart(cart, context=None):

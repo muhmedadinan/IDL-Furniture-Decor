@@ -14,10 +14,9 @@ from django.utils import timezone
 from apps.addresses.models import Address
 from apps.auth.models import User
 from apps.category.models import Category
-from apps.orders.models import Order
+from apps.orders.models import CommerceConfiguration, Order
 
 from apps.products.models import (
-    CommerceConfiguration,
     Product,
 )
 from apps.payments.tests.helpers import create_legacy_pending_order

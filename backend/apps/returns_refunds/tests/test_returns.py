@@ -26,14 +26,14 @@ from apps.checkout.services import (
 from apps.coupons.models import Coupon
 from apps.inventory.models import InventoryMovement
 from apps.inventory.services import restore_return_item_inventory_locked
-from apps.orders.models import Order, OrderStatusHistory
+from apps.orders.models import CommerceConfiguration, Order, OrderStatusHistory
 from apps.payments.models import Refund
 from apps.payments.services import (
     record_verified_checkout_intent_capture,
     record_verified_online_payment,
 )
 from apps.payments.tests.helpers import create_legacy_pending_order
-from apps.products.models import CommerceConfiguration, Product
+from apps.products.models import Product
 from apps.returns_refunds.models import ReturnRequest, ReturnRequestItem
 from apps.returns_refunds.return_services import (
     ReturnRequestConflictError,

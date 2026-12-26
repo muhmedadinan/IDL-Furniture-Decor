@@ -17,14 +17,11 @@ from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.category.models import Category
 from apps.checkout.models import CheckoutIntent
-from apps.orders.models import Order
+from apps.orders.models import CommerceConfiguration, Order
 from apps.returns_refunds.models import CustomerRefundRequest
 from apps.inventory.models import InventoryMovement
 
-from apps.products.models import (
-    CommerceConfiguration,
-    Product,
-)
+from apps.products.models import Product
 from apps.payments.models import PaymentEvent, PaymentProviderOperation, Refund
 from apps.payments.services import (
     record_verified_online_payment,

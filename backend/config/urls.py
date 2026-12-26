@@ -24,7 +24,6 @@ from apps.auth.views import (
     CurrentUserTokenRefreshView,
     RoleSpecificTokenObtainPairView,
 )
-from apps.products.commerce_views import CustomerShippingConfigurationAPIView
 from apps.payments.razorpay_views import RazorpayWebhookAPIView
 
 
@@ -44,12 +43,13 @@ urlpatterns = [
     path('api/orders/', include('apps.payments.razorpay_urls')),
     path('api/wallet/', include('apps.wallet.urls')),
     path('api/coupons/', include('apps.coupons.customer_urls')),
-    path('api/commerce/shipping/', CustomerShippingConfigurationAPIView.as_view(), name='customer-shipping-configuration'),
+    path('api/commerce/', include('apps.orders.shipping_urls')),
     path('api/payments/razorpay/webhook/', RazorpayWebhookAPIView.as_view(), name='razorpay-webhook'),
     path('api/admin/auth/login/', AdminLoginAPIView.as_view(), name='admin-login'),
     path('api/admin/', include('apps.profile.admin_urls')),
     path('api/admin/', include('apps.category.urls')),
     path('api/admin/', include('apps.products.urls')),
+    path('api/admin/', include('apps.payments.admin_urls')),
     path('api/admin/', include('apps.offers.urls')),
     path('api/admin/', include('apps.coupons.urls')),
     path('api/admin/', include('apps.dashboard.urls')),

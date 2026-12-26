@@ -2,7 +2,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from apps.products.pricing import calculate_product_price
-from apps.products.services import _snapshots
+from apps.orders.services import _snapshots
 from apps.orders.models import Order, OrderItem, OrderStatusHistory
 from apps.payments.models import PaymentAttempt
 

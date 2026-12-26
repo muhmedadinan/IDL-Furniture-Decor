@@ -27,11 +27,11 @@ from apps.invoices.services import (
     allocate_item_tax_breakdown,
     get_or_issue_invoice_for_customer,
 )
-from apps.orders.models import Order, OrderItem, OrderStatusHistory
+from apps.orders.models import CommerceConfiguration, Order, OrderItem, OrderStatusHistory
 from apps.orders.services import create_cod_order_with_items
 from apps.payments.services import record_verified_online_payment
 from apps.payments.tests.helpers import create_legacy_pending_order
-from apps.products.models import CommerceConfiguration, Product
+from apps.products.models import Product
 from apps.returns_refunds.models import CustomerRefundRequest
 from apps.returns_refunds.return_services import (
     approve_return_request,

@@ -2,8 +2,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from apps.cart.serializers import reject_unknown_fields
-from .models import CommerceConfiguration
+from apps.orders.models import CommerceConfiguration
+from common.serializers import reject_unknown_fields
 
 
 class AdminCommerceConfigurationSerializer(serializers.ModelSerializer):

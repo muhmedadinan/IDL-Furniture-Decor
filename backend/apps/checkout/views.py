@@ -27,7 +27,7 @@ from apps.orders.views import (
     _validation_errors,
 )
 from apps.payments.models import PaymentEvent
-from apps.products.services import CommerceConfigurationUnavailable
+from apps.orders.services import CommerceConfigurationUnavailable
 
 
 class CustomerOrderListCreateAPIView(CustomerOrderListAPIView):

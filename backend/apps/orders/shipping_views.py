@@ -6,10 +6,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.auth.permissions import IsAdminUser, IsCustomerUser
+from apps.orders.models import CommerceConfiguration
 
-from .models import CommerceConfiguration
-from .commerce_serializers import AdminCommerceConfigurationSerializer
-from .services import CommerceConfigurationUnavailable
+from .shipping_serializers import AdminCommerceConfigurationSerializer
 
 
 def _order_error(message, errors=None, http_status=status.HTTP_400_BAD_REQUEST):
