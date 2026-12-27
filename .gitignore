@@ -36,3 +36,6 @@ sqlite-data-before-postgresql.json
 venv/
 .venv/
 backend/venv/
+
+# Database backups
+*.dump
