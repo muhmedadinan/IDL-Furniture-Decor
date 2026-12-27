@@ -20,6 +20,8 @@ from apps.addresses.models import Address
 from apps.auth.models import User
 from apps.cart.models import Cart, CartItem
 from apps.category.models import Category
+from apps.checkout.models import CheckoutIntent
+from apps.checkout.services import create_order_from_cart
 from apps.orders.models import CommerceConfiguration, Order
 from apps.inventory.models import InventoryMovement
 from apps.products.models import Product
@@ -33,6 +35,8 @@ from apps.payments.services import (
     record_verified_online_payment, record_verified_refund_completion,
 )
 from apps.payments.tests.helpers import create_legacy_pending_order
+from apps.wallet.models import Wallet, WalletHold, WalletTransaction
+from apps.wallet.services import credit_wallet
 
 TEST_SETTINGS = {
     'RAZORPAY_MODE': 'test',
@@ -1186,3 +1190,176 @@ class RazorpayConcurrencyTests(TransactionTestCase):
         self.assertEqual(RazorpayWebhookEvent.objects.filter(
             pk=case['event'].pk, status=RazorpayWebhookEvent.Status.PROCESSED,
         ).count(), 1)
+
+
+@override_settings(**TEST_SETTINGS)
+class UnpaidCheckoutIntentWebhookTests(TestCase):
+    webhook = RazorpayIntegrationTests.webhook
+
+    def setUp(self):
+        cache.clear()
+        self.customer = RazorpayIntegrationTests.user('intent-webhook-customer', 'customer')
+        self.address = RazorpayIntegrationTests.address_for(self.customer)
+        CommerceConfiguration.objects.get_or_create(
+            pk=CommerceConfiguration.SINGLETON_PK,
+            defaults={'shipping_amount_inclusive': Decimal('50.00')},
+        )
+        category = Category.objects.create(name='Intent Webhook Category')
+        self.product = Product.objects.create(
+            name='Intent Webhook Product',
+            price=Decimal('100.00'),
+            category=category,
+            stock_quantity=5,
+            maximum_quantity_per_customer=5,
+            is_published=True,
+        )
+        # Product creation records its opening stock as one initial_stock movement.
+        self.initial_movement_count = InventoryMovement.objects.count()
+        self.wallet_credit = Decimal('100.00')
+        self.wallet_hold_amount = Decimal('40.00')
+        credit_wallet(
+            customer=self.customer,
+            amount=self.wallet_credit,
+            reason=WalletTransaction.Reason.ADMIN_APPROVED_REFUND,
+            idempotency_key=uuid4(),
+            reference_type='test_refund',
+            reference_id='intent-webhook-wallet-seed',
+        )
+        self.wallet = Wallet.objects.get(customer=self.customer)
+        self.cart = Cart.objects.create(customer=self.customer)
+        self.cart_item = CartItem.objects.create(cart=self.cart, product=self.product, quantity=1)
+        self.intent = create_order_from_cart(
+            customer=self.customer,
+            delivery_address=self.address,
+            payment_method=Order.PaymentMethod.RAZORPAY,
+            wallet_amount_inclusive=self.wallet_hold_amount,
+            idempotency_key=uuid4(),
+        )
+        self.attempt = PaymentAttempt.objects.get(checkout_intent=self.intent)
+        self.attempt.provider_order_id = f'order_intent_webhook_{self.intent.pk}'
+        self.attempt.save(update_fields={'provider_order_id', 'updated_at'})
+        self.hold = WalletHold.objects.get(checkout_intent=self.intent)
+        self.client = APIClient()
+
+    def intent_payment_payload(self, kind='payment.captured', *, payment_id='pay_intent_webhook_1'):
+        status = 'captured' if kind.endswith('captured') else 'failed'
+        return {'event': kind, 'payload': {'payment': {'entity': {
+            'id': payment_id,
+            'order_id': self.attempt.provider_order_id,
+            'status': status,
+            'amount': int(self.intent.razorpay_amount_inclusive * 100),
+            'currency': self.attempt.currency,
+            'created_at': int(timezone.now().timestamp()),
+        }}}}
+
+    def test_payment_failed_webhook_on_unpaid_intent_preserves_cart_stock_wallet_and_intent(self):
+        payload = self.intent_payment_payload('payment.failed', payment_id='pay_intent_fail_1')
+        first = self.webhook('evt_intent_fail_1', payload)
+        duplicate = self.webhook('evt_intent_fail_1', payload)
+
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertFalse(first.json()['duplicate'])
+        self.assertEqual(duplicate.status_code, 200, duplicate.content)
+        self.assertTrue(duplicate.json()['duplicate'])
+        self.assertEqual(
+            RazorpayWebhookEvent.objects.filter(provider_event_id='evt_intent_fail_1').count(), 1,
+        )
+
+        self.attempt.refresh_from_db()
+        self.intent.refresh_from_db()
+        self.hold.refresh_from_db()
+        self.wallet.refresh_from_db()
+        self.product.refresh_from_db()
+
+        self.assertEqual(self.attempt.status, PaymentAttempt.Status.FAILED)
+        self.assertEqual(self.intent.status, CheckoutIntent.Status.ACTIVE)
+        self.assertIsNone(self.intent.resolved_at)
+        self.assertEqual(self.hold.status, WalletHold.Status.ACTIVE)
+        self.assertIsNone(self.hold.resolved_at)
+        self.assertEqual(self.wallet.balance, self.wallet_credit)
+        self.assertEqual(
+            list(self.cart.items.values_list('product_id', 'quantity')),
+            [(self.product.pk, 1)],
+        )
+        self.assertEqual(self.product.stock_quantity, 5)
+        self.assertEqual(Order.objects.count(), 0)
+        self.assertEqual(PaymentEvent.objects.count(), 0)
+        self.assertEqual(InventoryMovement.objects.count(), self.initial_movement_count)
+        self.assertFalse(
+            InventoryMovement.objects.filter(movement_type=InventoryMovement.Type.SALE_COMMIT).exists(),
+        )
+
+    def test_invalid_signature_payment_failed_webhook_leaves_unpaid_intent_unchanged(self):
+        payload = self.intent_payment_payload('payment.failed', payment_id='pay_intent_fail_bad_sig')
+        response = self.webhook('evt_intent_fail_bad_sig', payload, signature='0' * 64)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            RazorpayWebhookEvent.objects.filter(provider_event_id='evt_intent_fail_bad_sig').exists(),
+        )
+
+        self.attempt.refresh_from_db()
+        self.intent.refresh_from_db()
+        self.hold.refresh_from_db()
+        self.wallet.refresh_from_db()
+        self.product.refresh_from_db()
+
+        self.assertEqual(self.attempt.status, PaymentAttempt.Status.PENDING)
+        self.assertEqual(self.intent.status, CheckoutIntent.Status.ACTIVE)
+        self.assertIsNone(self.intent.resolved_at)
+        self.assertEqual(self.hold.status, WalletHold.Status.ACTIVE)
+        self.assertIsNone(self.hold.resolved_at)
+        self.assertEqual(self.wallet.balance, self.wallet_credit)
+        self.assertEqual(
+            list(self.cart.items.values_list('product_id', 'quantity')),
+            [(self.product.pk, 1)],
+        )
+        self.assertEqual(self.product.stock_quantity, 5)
+        self.assertEqual(Order.objects.count(), 0)
+        self.assertEqual(PaymentEvent.objects.count(), 0)
+        self.assertEqual(InventoryMovement.objects.count(), self.initial_movement_count)
+        self.assertFalse(
+            InventoryMovement.objects.filter(movement_type=InventoryMovement.Type.SALE_COMMIT).exists(),
+        )
+
+    def test_payment_captured_after_failed_attempt_on_unpaid_intent_fulfils_once(self):
+        failed_payload = self.intent_payment_payload('payment.failed', payment_id='pay_intent_fail_then_ok')
+        captured_payload = self.intent_payment_payload('payment.captured', payment_id='pay_intent_captured_ok')
+
+        failed_response = self.webhook('evt_intent_fail_before_capture', failed_payload)
+        self.assertEqual(failed_response.status_code, 200, failed_response.content)
+        self.assertFalse(failed_response.json()['duplicate'])
+        self.attempt.refresh_from_db()
+        self.assertEqual(self.attempt.status, PaymentAttempt.Status.FAILED)
+
+        capture_response = self.webhook('evt_intent_capture_after_fail', captured_payload)
+        duplicate_capture = self.webhook('evt_intent_capture_after_fail', captured_payload)
+
+        self.assertEqual(capture_response.status_code, 200, capture_response.content)
+        self.assertFalse(capture_response.json()['duplicate'])
+        self.assertEqual(duplicate_capture.status_code, 200, duplicate_capture.content)
+        self.assertTrue(duplicate_capture.json()['duplicate'])
+
+        self.attempt.refresh_from_db()
+        self.intent.refresh_from_db()
+        self.hold.refresh_from_db()
+        self.wallet.refresh_from_db()
+        self.product.refresh_from_db()
+
+        self.assertEqual(self.intent.status, CheckoutIntent.Status.FULFILLED)
+        self.assertIsNotNone(self.intent.resolved_at)
+        self.assertEqual(self.attempt.status, PaymentAttempt.Status.CAPTURED)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertEqual(PaymentEvent.objects.count(), 1)
+        self.assertEqual(self.product.stock_quantity, 4)
+        self.assertEqual(InventoryMovement.objects.count(), self.initial_movement_count + 1)
+        self.assertEqual(
+            InventoryMovement.objects.filter(movement_type=InventoryMovement.Type.SALE_COMMIT).count(), 1,
+        )
+        self.assertEqual(self.hold.status, WalletHold.Status.CONSUMED)
+        self.assertIsNotNone(self.hold.resolved_at)
+        self.assertEqual(self.wallet.balance, self.wallet_credit - self.wallet_hold_amount)
+        self.assertFalse(self.cart.items.exists())
+        self.assertEqual(
+            RazorpayWebhookEvent.objects.filter(provider_event_id='evt_intent_capture_after_fail').count(), 1,
+        )
