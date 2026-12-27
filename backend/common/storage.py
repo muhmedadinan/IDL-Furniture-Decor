@@ -41,6 +41,8 @@ class CloudinaryImageStorage(Storage):
     profile_folder = "idl-furniture/profile-images"
     product_folder = "idl-furniture/product-images"
     store_folder = "idl-furniture/store-images"
+    request_timeout_seconds = 15
+    upload_timeout_seconds = 30
 
     def _credentials(self):
         environment_names = {
@@ -132,7 +134,7 @@ class CloudinaryImageStorage(Storage):
                 format=image_format or None,
                 secure=True,
             )
-            with urlopen(url, timeout=15) as response:
+            with urlopen(url, timeout=self.request_timeout_seconds) as response:
                 content = BytesIO(response.read())
             return File(content, name=normalized)
         except Exception as exc:
@@ -155,6 +157,7 @@ class CloudinaryImageStorage(Storage):
                 overwrite=False,
                 unique_filename=False,
                 use_filename=False,
+                timeout=self.upload_timeout_seconds,
                 **({"format": image_format} if image_format else {}),
             )
             expected_public_id = f"{folder}/{relative_id}"
@@ -183,6 +186,7 @@ class CloudinaryImageStorage(Storage):
                 public_id,
                 resource_type="image",
                 type="upload",
+                timeout=self.request_timeout_seconds,
             )
             return True
         except NotFound:
@@ -202,6 +206,7 @@ class CloudinaryImageStorage(Storage):
                 resource_type="image",
                 type="upload",
                 invalidate=True,
+                timeout=self.request_timeout_seconds,
             )
             if result.get("result") not in ("ok", "not found"):
                 self._log_remote_failure("delete")
@@ -264,6 +269,7 @@ class CloudinaryImageStorage(Storage):
                 public_id,
                 resource_type="image",
                 type="upload",
+                timeout=self.request_timeout_seconds,
             )
         except Exception as exc:
             self._log_remote_failure("resource", exc)

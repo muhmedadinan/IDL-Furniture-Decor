@@ -46,6 +46,7 @@ class CloudinaryImageStorageTests(SimpleTestCase):
         self.assertEqual(upload.call_args.kwargs["public_id"], "product_42/image-a")
         self.assertEqual(upload.call_args.kwargs["format"], "webp")
         self.assertFalse(upload.call_args.kwargs["overwrite"])
+        self.assertEqual(upload.call_args.kwargs["timeout"], 30)
 
     @patch("common.storage.cloudinary.utils.cloudinary_url")
     def test_url_uses_dedicated_profile_folder(self, cloudinary_url):
@@ -108,6 +109,7 @@ class CloudinaryImageStorageTests(SimpleTestCase):
             "idl-furniture/profile-images/avatar",
             resource_type="image",
             type="upload",
+            timeout=15,
         )
 
     @patch("common.storage.cloudinary.api.resource", side_effect=NotFound("not found"))
@@ -125,6 +127,7 @@ class CloudinaryImageStorageTests(SimpleTestCase):
             resource_type="image",
             type="upload",
             invalidate=True,
+            timeout=15,
         )
 
     @patch("common.storage.cloudinary.uploader.upload", side_effect=RuntimeError("secret detail"))
@@ -245,4 +248,5 @@ class CloudinaryImageStorageTests(SimpleTestCase):
             resource_type="image",
             type="upload",
             invalidate=True,
+            timeout=15,
         )

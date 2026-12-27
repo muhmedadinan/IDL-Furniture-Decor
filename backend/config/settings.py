@@ -352,6 +352,9 @@ ALLOWED_HOSTS = _environment_list(
 SECURE_SSL_REDIRECT = _environment_bool(
     'SECURE_SSL_REDIRECT', strict=(DJANGO_ENV == 'production')
 )
+# Allow direct HTTP loopback probes (e.g., systemd/monitoring) to hit the
+# read-only liveness endpoint without triggering an HTTPS redirect.
+SECURE_REDIRECT_EXEMPT = [r'^api/health/$']
 SESSION_COOKIE_SECURE = _environment_bool(
     'SESSION_COOKIE_SECURE', strict=(DJANGO_ENV == 'production')
 )
@@ -577,6 +580,13 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.ScopedRateThrottle',
     ],
+
+    # Behind a single trusted TLS-terminating Nginx proxy, use the rightmost
+    # X-Forwarded-For entry appended by Nginx instead of trusting client
+    # prefixes. Nginx must set:
+    #   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    # (or overwrite it with $remote_addr). Use 0 in development (REMOTE_ADDR).
+    'NUM_PROXIES': 1 if DJANGO_ENV == 'production' else 0,
 
     'DEFAULT_THROTTLE_RATES': {
         'customer_login': '10/minute',
