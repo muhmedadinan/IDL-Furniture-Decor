@@ -1,11 +1,11 @@
 .admin-shell {
-    --admin-black: #000000;
-    --admin-white: #ffffff;
-    --admin-muted: #666666;
-    --admin-line: #e5e5e5;
+    --admin-black: #211f1f;
+    --admin-white: #fbf8f7;
+    --admin-muted: #666262;
+    --admin-line: #d2cecd;
     min-height: 100vh;
     display: flex;
-    background: var(--admin-white);
+    background: #fbf8f7;
     color: var(--admin-black);
     text-align: left;
     font-family: Arial, Helvetica, sans-serif;
@@ -19,8 +19,9 @@
     display: flex;
     flex-direction: column;
     padding: 24px 16px 18px;
-    background: var(--admin-black);
-    color: var(--admin-white);
+    background: #f6f3f2;
+    color: var(--admin-black);
+    border-right: 1px solid var(--admin-line);
 }
 
 .admin-sidebar-brand-row,
@@ -42,7 +43,7 @@
 
 .admin-brand {
     gap: 11px;
-    color: var(--admin-white);
+    color: var(--admin-black);
 }
 
 .admin-brand-mark {
@@ -51,8 +52,8 @@
     display: grid;
     place-items: center;
     border-radius: 12px;
-    background: var(--admin-white);
-    color: var(--admin-black);
+    background: var(--admin-black);
+    color: #ffffff;
     font-size: 14px;
     font-weight: 800;
     letter-spacing: .3px;
@@ -68,7 +69,7 @@
 }
 
 .admin-brand-copy small {
-    color: #bdbdbd;
+    color: #666262;
     font-size: 9px;
     letter-spacing: 1.2px;
 }
@@ -100,7 +101,7 @@
     gap: 12px;
     padding: 0 12px;
     border-radius: 8px;
-    color: var(--admin-white);
+    color: var(--admin-black);
     font-size: 13px;
     font-weight: 500;
 }
@@ -110,13 +111,13 @@
 }
 
 .admin-nav-link:hover {
-    background: #333333;
-    color: var(--admin-white);
+    background: #eae6e5;
+    color: var(--admin-black);
 }
 
 .admin-nav-link-active,
 .admin-nav-link-active:hover {
-    background: var(--admin-white);
+    background: #eae6e5;
     color: var(--admin-black);
     font-weight: 700;
 }
@@ -125,7 +126,7 @@
 .admin-logout-button:focus-visible,
 .admin-menu-toggle:focus-visible,
 .admin-drawer-close:focus-visible {
-    outline: 2px solid var(--admin-white);
+    outline: 2px solid var(--admin-black);
     outline-offset: 2px;
 }
 
@@ -152,7 +153,7 @@
     padding: 12px;
     border: 1px solid #444444;
     border-radius: 8px;
-    background: #1a1a1a;
+    background: #eeebea;
     color: #d0d0d0;
     font-size: 11px;
     line-height: 1.4;
@@ -168,25 +169,25 @@
     min-height: 43px;
     gap: 12px;
     padding: 0 12px;
-    border: 1px solid var(--admin-white);
+    border: 1px solid var(--admin-line);
     border-radius: 8px;
-    background: var(--admin-black);
-    color: var(--admin-white);
+    background: transparent;
+    color: var(--admin-black);
     text-align: left;
     font-size: 13px;
 }
 
 .admin-logout-button:hover {
-    background: #333333;
-    border-color: #ffffff;
-    color: var(--admin-white);
+    background: #eae6e5;
+    border-color: var(--admin-line);
+    color: var(--admin-black);
 }
 
 .admin-main-column {
     min-width: 0;
     width: calc(100% - 252px);
     margin-left: 252px;
-    background: var(--admin-white);
+    background: #fbf8f7;
 }
 
 .admin-topbar {
@@ -195,7 +196,7 @@
     gap: 20px;
     padding: 14px 38px;
     border-bottom: 1px solid var(--admin-line);
-    background: var(--admin-white);
+    background: #fbf8f7;
 }
 
 .admin-topbar-title {

@@ -1,0 +1,42 @@
+.google-identity-button {
+    display: flex;
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.google-identity-button iframe {
+    max-width: 100%;
+}
+
+.google-identity-button.is-disabled {
+    pointer-events: none;
+    opacity: .55;
+}
+
+.auth-or-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 18px 0;
+    color: #777;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .08em;
+}
+
+.auth-or-divider::before,
+.auth-or-divider::after {
+    height: 1px;
+    flex: 1;
+    background: #dedede;
+    content: "";
+}
+
+.google-auth-error {
+    margin: 0 0 12px;
+    color: #444;
+    font-size: 13px;
+    text-align: center;
+}

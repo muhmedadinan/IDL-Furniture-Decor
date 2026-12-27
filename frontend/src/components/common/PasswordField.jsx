@@ -4,6 +4,7 @@ import "./PasswordField.css";
 
 function PasswordField({
   label,
+  labelAction = null,
   name,
   placeholder = "Enter your password",
   value,
@@ -17,10 +18,13 @@ function PasswordField({
 
   return (
     <div className="input-group">
-      <label htmlFor={name} className="input-label">
-        {label}
-        {required && <span className="required-mark"> *</span>}
-      </label>
+      <div className={labelAction ? "input-label-row" : undefined}>
+        <label htmlFor={name} className="input-label">
+          {label}
+          {required && <span className="required-mark"> *</span>}
+        </label>
+        {labelAction}
+      </div>
 
       <div className="password-input-wrapper">
         <input

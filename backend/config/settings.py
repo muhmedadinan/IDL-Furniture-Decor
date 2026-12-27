@@ -10,7 +10,11 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 import os
+from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -19,16 +23,365 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Load environment variables from the .env file
 load_dotenv(BASE_DIR / '.env')
 
+
+def _environment_bool(name, default=False, *, strict=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {'1', 'true', 'yes', 'on'}:
+        return True
+    if normalized in {'0', 'false', 'no', 'off'}:
+        return False
+    if strict:
+        raise ImproperlyConfigured(f'{name} must be a boolean value.')
+    return default
+
+
+def _environment_list(name, default=()):
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return list(default)
+    return [item.strip() for item in value.split(',') if item.strip()]
+
+
+def _environment_integer(name, default=0):
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f'{name} must be an integer.') from exc
+    if parsed < 0:
+        raise ImproperlyConfigured(f'{name} cannot be negative.')
+    return parsed
+
+
+def _cache_configuration(environment, redis_url):
+    """Return a safe local cache or a validated shared Redis cache config."""
+    redis_url = (redis_url or '').strip()
+    if not redis_url:
+        if environment == 'production':
+            raise ImproperlyConfigured(
+                'REDIS_URL must be configured in production for the shared cache.'
+            )
+        return {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'idl-furniture-decor-local',
+            'TIMEOUT': 300,
+        }
+
+    try:
+        parsed = urlsplit(redis_url)
+        # Accessing .port validates malformed and out-of-range port values.
+        parsed.port
+    except ValueError as exc:
+        raise ImproperlyConfigured(
+            'REDIS_URL must be a valid redis:// or rediss:// URL.'
+        ) from exc
+
+    valid_database_path = (
+        parsed.path in {'', '/'}
+        or (parsed.path.startswith('/') and parsed.path[1:].isdigit())
+    )
+    if (
+        parsed.scheme not in {'redis', 'rediss'}
+        or not parsed.hostname
+        or not valid_database_path
+        or parsed.query
+        or parsed.fragment
+        or ',' in redis_url
+        or ';' in redis_url
+        or any(character.isspace() for character in redis_url)
+    ):
+        raise ImproperlyConfigured(
+            'REDIS_URL must be a valid redis:// or rediss:// URL with a hostname '
+            'and an optional numeric database path.'
+        )
+
+    return {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': redis_url,
+        'TIMEOUT': 300,
+        'KEY_PREFIX': 'idl_furniture_decor',
+        'OPTIONS': {
+            'socket_connect_timeout': 5,
+            'socket_timeout': 5,
+        },
+    }
+
+
+def _trusted_proxy_ssl_header():
+    value = os.getenv('TRUSTED_PROXY_SSL_HEADER', '').strip()
+    if not value:
+        return None
+    header, separator, expected_value = value.partition('=')
+    header = header.strip()
+    expected_value = expected_value.strip()
+    if (
+        not separator
+        or header != 'HTTP_X_FORWARDED_PROTO'
+        or expected_value.lower() != 'https'
+    ):
+        raise ImproperlyConfigured(
+            'TRUSTED_PROXY_SSL_HEADER must be HTTP_X_FORWARDED_PROTO=https.'
+        )
+    return header, 'https'
+
+
+def _validate_https_origins(setting_name, origins):
+    for origin in origins:
+        try:
+            parsed = urlsplit(origin)
+        except ValueError as exc:
+            raise ImproperlyConfigured(
+                f'{setting_name} contains an invalid origin.'
+            ) from exc
+        if (
+            parsed.scheme != 'https'
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or origin == '*'
+        ):
+            raise ImproperlyConfigured(
+                f'{setting_name} must contain HTTPS origins without paths or credentials.'
+            )
+
+
+def _database_options(*, connect_timeout, sslmode):
+    if connect_timeout <= 0:
+        raise ImproperlyConfigured('DB_CONNECT_TIMEOUT must be a positive integer.')
+    options = {'connect_timeout': connect_timeout}
+    normalized_sslmode = (sslmode or '').strip().lower()
+    if normalized_sslmode:
+        allowed_sslmodes = {
+            'disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full',
+        }
+        if normalized_sslmode not in allowed_sslmodes:
+            raise ImproperlyConfigured(
+                'DB_SSLMODE must be one of disable, allow, prefer, require, verify-ca, or verify-full.'
+            )
+        options['sslmode'] = normalized_sslmode
+    return options
+
+
+def _validate_port(setting_name, value):
+    if value < 1 or value > 65535:
+        raise ImproperlyConfigured(f'{setting_name} must be between 1 and 65535.')
+    return value
+
+
+def _logging_configuration(level):
+    normalized = (level or 'INFO').strip().upper()
+    if normalized not in {'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'}:
+        raise ImproperlyConfigured(
+            'DJANGO_LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, or CRITICAL.'
+        )
+    return {
+        'version': 1,
+        'disable_existing_loggers': False,
+        'formatters': {
+            'structured': {
+                'format': '%(asctime)s %(levelname)s %(name)s %(message)s',
+            },
+        },
+        'handlers': {
+            'console': {
+                'class': 'logging.StreamHandler',
+                'formatter': 'structured',
+            },
+        },
+        'root': {
+            'handlers': ['console'],
+            'level': normalized,
+        },
+        'loggers': {
+            'django.server': {
+                'handlers': ['console'],
+                'level': 'INFO',
+                'propagate': False,
+            },
+            'django.request': {
+                'handlers': ['console'],
+                'level': 'WARNING',
+                'propagate': False,
+            },
+            'django.security': {
+                'handlers': ['console'],
+                'level': 'WARNING',
+                'propagate': False,
+            },
+        },
+    }
+
+
+def _validate_production_service_env(environ):
+    """Validate required service settings in production without echoing values."""
+    required_names = (
+        'DB_NAME',
+        'DB_USER',
+        'DB_PASSWORD',
+        'DB_HOST',
+        'CLOUDINARY_CLOUD_NAME',
+        'CLOUDINARY_API_KEY',
+        'CLOUDINARY_API_SECRET',
+        'RAZORPAY_KEY_SECRET',
+        'RAZORPAY_WEBHOOK_SECRET',
+        'EMAIL_HOST_USER',
+        'EMAIL_HOST_PASSWORD',
+    )
+    missing = [name for name in required_names if not (environ.get(name) or '').strip()]
+    if missing:
+        raise ImproperlyConfigured(
+            'Missing required production environment variables: ' + ', '.join(missing) + '.'
+        )
+
+    razorpay_mode = (environ.get('RAZORPAY_MODE') or '').strip().lower()
+    razorpay_key_id = (environ.get('RAZORPAY_KEY_ID') or '').strip()
+    if razorpay_mode != 'test':
+        raise ImproperlyConfigured('RAZORPAY_MODE must be set to test in this deployment phase.')
+    if not razorpay_key_id.startswith('rzp_test_'):
+        raise ImproperlyConfigured('RAZORPAY_KEY_ID must be a Razorpay Test Mode key (rzp_test_).')
+
+    db_port = (environ.get('DB_PORT') or '5432').strip()
+    try:
+        parsed_db_port = int(db_port)
+    except ValueError as exc:
+        raise ImproperlyConfigured('DB_PORT must be an integer between 1 and 65535.') from exc
+    _validate_port('DB_PORT', parsed_db_port)
+
+
+def _validate_production_configuration(
+    *,
+    debug,
+    secret_key,
+    allowed_hosts,
+    cors_allowed_origins,
+    csrf_trusted_origins,
+    ssl_redirect,
+    session_cookie_secure,
+    csrf_cookie_secure,
+    hsts_seconds,
+    hsts_include_subdomains,
+    hsts_preload,
+    service_env=None,
+):
+    if os.getenv('DEBUG') is None:
+        raise ImproperlyConfigured('DEBUG must be explicitly set to False in production.')
+    if debug:
+        raise ImproperlyConfigured('DEBUG must be False in production.')
+
+    key = secret_key or ''
+    if (
+        len(key) < 50
+        or len(set(key)) < 5
+        or key.startswith('django-insecure-')
+        or 'replace-with' in key.lower()
+        or 'your-' in key.lower()
+    ):
+        raise ImproperlyConfigured(
+            'Production SECRET_KEY is missing or weak. Generate a fresh secret '
+            'with Django get_random_secret_key() and provide it through the environment.'
+        )
+
+    if not allowed_hosts or '*' in allowed_hosts:
+        raise ImproperlyConfigured(
+            'Production ALLOWED_HOSTS must explicitly list the deployment hostnames.'
+        )
+    if any('/' in host or '://' in host or not host.strip() for host in allowed_hosts):
+        raise ImproperlyConfigured(
+            'Production ALLOWED_HOSTS must contain hostnames only, without schemes or paths.'
+        )
+    if not cors_allowed_origins:
+        raise ImproperlyConfigured(
+            'Production CORS_ALLOWED_ORIGINS must explicitly list frontend origins.'
+        )
+    if not csrf_trusted_origins:
+        raise ImproperlyConfigured(
+            'Production CSRF_TRUSTED_ORIGINS must explicitly list trusted origins.'
+        )
+    _validate_https_origins('CORS_ALLOWED_ORIGINS', cors_allowed_origins)
+    _validate_https_origins('CSRF_TRUSTED_ORIGINS', csrf_trusted_origins)
+
+    if not ssl_redirect:
+        raise ImproperlyConfigured('SECURE_SSL_REDIRECT must be enabled in production.')
+    if not session_cookie_secure:
+        raise ImproperlyConfigured('SESSION_COOKIE_SECURE must be enabled in production.')
+    if not csrf_cookie_secure:
+        raise ImproperlyConfigured('CSRF_COOKIE_SECURE must be enabled in production.')
+    if hsts_seconds <= 0:
+        raise ImproperlyConfigured(
+            'SECURE_HSTS_SECONDS must be positive in production after HTTPS is verified.'
+        )
+    if hsts_preload and (not hsts_include_subdomains or hsts_seconds < 31_536_000):
+        raise ImproperlyConfigured(
+            'HSTS preload requires subdomain coverage and at least one year of HSTS.'
+        )
+    if service_env is not None:
+        _validate_production_service_env(service_env)
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv('SECRET_KEY')
+SECRET_KEY = os.getenv('SECRET_KEY', '')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv('DEBUG') == 'True'
+DJANGO_ENV = os.getenv('DJANGO_ENV', 'development').strip().lower()
+if DJANGO_ENV not in {'development', 'production'}:
+    raise ImproperlyConfigured('DJANGO_ENV must be development or production.')
 
-ALLOWED_HOSTS = []
+if DJANGO_ENV == 'production' and os.getenv('DEBUG') is None:
+    raise ImproperlyConfigured('DEBUG must be explicitly set to False in production.')
+DEBUG = _environment_bool(
+    'DEBUG',
+    strict=(DJANGO_ENV == 'production'),
+)
+
+ALLOWED_HOSTS = _environment_list(
+    'ALLOWED_HOSTS',
+    ('localhost', '127.0.0.1') if DJANGO_ENV == 'development' else (),
+)
+
+# These remain off by default for local HTTP development.
+SECURE_SSL_REDIRECT = _environment_bool(
+    'SECURE_SSL_REDIRECT', strict=(DJANGO_ENV == 'production')
+)
+SESSION_COOKIE_SECURE = _environment_bool(
+    'SESSION_COOKIE_SECURE', strict=(DJANGO_ENV == 'production')
+)
+CSRF_COOKIE_SECURE = _environment_bool(
+    'CSRF_COOKIE_SECURE', strict=(DJANGO_ENV == 'production')
+)
+SECURE_HSTS_SECONDS = _environment_integer('SECURE_HSTS_SECONDS')
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _environment_bool(
+    'SECURE_HSTS_INCLUDE_SUBDOMAINS', strict=(DJANGO_ENV == 'production')
+)
+SECURE_HSTS_PRELOAD = _environment_bool(
+    'SECURE_HSTS_PRELOAD', strict=(DJANGO_ENV == 'production')
+)
+SECURE_PROXY_SSL_HEADER = _trusted_proxy_ssl_header()
+
+if DJANGO_ENV == 'production':
+    _validate_production_configuration(
+        debug=DEBUG,
+        secret_key=SECRET_KEY,
+        allowed_hosts=ALLOWED_HOSTS,
+        cors_allowed_origins=_environment_list('CORS_ALLOWED_ORIGINS'),
+        csrf_trusted_origins=_environment_list('CSRF_TRUSTED_ORIGINS'),
+        ssl_redirect=SECURE_SSL_REDIRECT,
+        session_cookie_secure=SESSION_COOKIE_SECURE,
+        csrf_cookie_secure=CSRF_COOKIE_SECURE,
+        hsts_seconds=SECURE_HSTS_SECONDS,
+        hsts_include_subdomains=SECURE_HSTS_INCLUDE_SUBDOMAINS,
+        hsts_preload=SECURE_HSTS_PRELOAD,
+        service_env=os.environ,
+    )
 
 # Application definition
 
@@ -42,13 +395,29 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
 
     # Local apps
-    'accounts',
-    'profiles',
-    'addresses',
+    'apps.auth',
+    'apps.profile.apps.ProfileConfig',
+    'apps.addresses.apps.AddressesConfig',
     'common',
+    'apps.category.apps.CategoryConfig',
+    'apps.products',
+    'apps.inventory',
+    'apps.orders',
+    'apps.invoices.apps.InvoicesConfig',
+    'apps.checkout.apps.CheckoutConfig',
+    'apps.payments',
+    'apps.wallet',
+    'apps.coupons',
+    'apps.offers.apps.OffersConfig',
+    'apps.returns_refunds.apps.ReturnsRefundsConfig',
+    'apps.dashboard.apps.DashboardConfig',
+    'apps.settings.apps.SettingsConfig',
+    'apps.cart',
+    'apps.wishlist',
 
     # Third-party apps
     'rest_framework',
+    'rest_framework_simplejwt.token_blacklist',
 
     # Existing apps
     'corsheaders',
@@ -89,10 +458,30 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
+DB_PORT = str(_validate_port('DB_PORT', _environment_integer('DB_PORT', 5432)))
+DB_CONN_MAX_AGE = _environment_integer('DB_CONN_MAX_AGE', 60 if DJANGO_ENV == 'production' else 0)
+DB_CONN_HEALTH_CHECKS = _environment_bool(
+    'DB_CONN_HEALTH_CHECKS',
+    default=(DJANGO_ENV == 'production'),
+    strict=(DJANGO_ENV == 'production'),
+)
+DB_CONNECT_TIMEOUT = _environment_integer('DB_CONNECT_TIMEOUT', 10)
+DB_SSLMODE = os.getenv('DB_SSLMODE', '').strip().lower()
+
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': os.getenv('DB_NAME'),
+        'USER': os.getenv('DB_USER'),
+        'PASSWORD': os.getenv('DB_PASSWORD'),
+        'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+        'PORT': DB_PORT,
+        'CONN_MAX_AGE': DB_CONN_MAX_AGE,
+        'CONN_HEALTH_CHECKS': DB_CONN_HEALTH_CHECKS,
+        'OPTIONS': _database_options(
+            connect_timeout=DB_CONNECT_TIMEOUT,
+            sslmode=DB_SSLMODE,
+        ),
     }
 }
 
@@ -132,6 +521,19 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Store ImageField uploads in Cloudinary while leaving static files on Django's
+# existing static storage backend. MEDIA_ROOT remains available for the
+# resumable local-image migration command and retained local originals.
+STORAGES = {
+    'default': {
+        'BACKEND': 'common.storage.CloudinaryImageStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+    },
+}
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
@@ -144,12 +546,23 @@ STATIC_URL = 'static/'
 
 # Config authentication user model
 AUTH_USER_MODEL = 'accounts.User'
+GOOGLE_OAUTH_CLIENT_ID = os.getenv('GOOGLE_OAUTH_CLIENT_ID', '').strip()
+
+# Razorpay integration is explicitly restricted to Test Mode in this phase.
+RAZORPAY_MODE = os.getenv('RAZORPAY_MODE', '').strip().lower()
+RAZORPAY_KEY_ID = os.getenv('RAZORPAY_KEY_ID', '').strip()
+RAZORPAY_KEY_SECRET = os.getenv('RAZORPAY_KEY_SECRET', '').strip()
+RAZORPAY_WEBHOOK_SECRET = os.getenv('RAZORPAY_WEBHOOK_SECRET', '').strip()
 
 # Configure React frontend connection
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
+CORS_ALLOWED_ORIGINS = _environment_list(
+    'CORS_ALLOWED_ORIGINS',
+    ('http://localhost:5173', 'http://127.0.0.1:5173')
+    if DJANGO_ENV == 'development'
+    else (),
+)
+CORS_EXPOSE_HEADERS = ['X-Invoice-Number', 'Content-Disposition']
+CSRF_TRUSTED_ORIGINS = _environment_list('CSRF_TRUSTED_ORIGINS')
 
 # Configure JWT authentication
 REST_FRAMEWORK = {
@@ -173,32 +586,53 @@ REST_FRAMEWORK = {
         'otp_resend': '5/minute',
         'forgot_password': '5/hour',
         'password_reset': '5/hour',
+        'google_auth': '10/minute',
+        'google_linking': '5/minute',
+        'razorpay_order_create': '10/minute',
+        'razorpay_payment_verify': '20/minute',
+        'razorpay_refund_submit': '10/minute',
     },
 
     'EXCEPTION_HANDLER': 'common.exceptions.api_exception_handler',
 }
 
-# Local development cache for DRF throttling. Production should use a shared
-# cache backend so limits apply consistently across application workers.
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
+}
+
+# DRF authentication throttles use this default cache. Production must provide
+# a shared Redis URL so limits apply consistently across application workers.
 CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'idl-furniture-decor-local',
-        'TIMEOUT': 300,
-    }
+    'default': _cache_configuration(DJANGO_ENV, os.getenv('REDIS_URL')),
 }
 
 # Email Configuration
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
-EMAIL_HOST = 'smtp.gmail.com'
-EMAIL_PORT = 587
-EMAIL_USE_TLS = True
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com').strip() or 'smtp.gmail.com'
+EMAIL_PORT = _validate_port('EMAIL_PORT', _environment_integer('EMAIL_PORT', 587))
+EMAIL_USE_TLS = _environment_bool(
+    'EMAIL_USE_TLS', default=True, strict=(DJANGO_ENV == 'production')
+)
+EMAIL_USE_SSL = _environment_bool(
+    'EMAIL_USE_SSL', default=False, strict=(DJANGO_ENV == 'production')
+)
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured('EMAIL_USE_TLS and EMAIL_USE_SSL cannot both be enabled.')
+EMAIL_TIMEOUT = _environment_integer('EMAIL_TIMEOUT', 15)
+if EMAIL_TIMEOUT <= 0:
+    raise ImproperlyConfigured('EMAIL_TIMEOUT must be a positive integer.')
 
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD')
 
-DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', '').strip() or EMAIL_HOST_USER
+
+# Structured console logging suitable for Gunicorn/systemd journald capture.
+LOGGING = _logging_configuration(os.getenv('DJANGO_LOG_LEVEL'))
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'

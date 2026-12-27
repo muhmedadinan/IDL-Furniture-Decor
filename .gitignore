@@ -30,3 +30,12 @@ build/
 # Operating System
 .DS_Store
 Thumbs.db
+
+sqlite-data-before-postgresql.json
+# Virtual Environments
+venv/
+.venv/
+backend/venv/
+
+# Database backups
+*.dump

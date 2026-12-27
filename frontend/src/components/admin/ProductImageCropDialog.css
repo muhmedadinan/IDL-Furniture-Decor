@@ -1,0 +1,149 @@
+.product-image-crop-backdrop {
+    position: fixed;
+    z-index: 1200;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 18px;
+    background: rgb(0 0 0 / 68%);
+}
+
+.product-image-crop-dialog {
+    width: min(100%, 720px);
+    max-height: min(94vh, 900px);
+    overflow: auto;
+    padding: 20px;
+    border: 1px solid #e5e5e5;
+    border-radius: 10px;
+    background: #ffffff;
+    color: #000000;
+    box-shadow: 0 16px 48px rgb(0 0 0 / 24%);
+}
+
+.product-image-crop-header h2 {
+    margin: 0 0 5px;
+    font-size: 19px;
+}
+
+.product-image-crop-header p {
+    max-width: 100%;
+    margin: 0;
+    overflow: hidden;
+    color: #666666;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.product-image-crop-stage {
+    position: relative;
+    height: min(54vh, 480px);
+    min-height: 250px;
+    margin: 18px 0;
+    overflow: hidden;
+    background: #111111;
+}
+
+.product-image-crop-controls {
+    display: grid;
+    grid-template-columns: minmax(120px, 180px) 1fr;
+    align-items: center;
+    gap: 18px;
+}
+
+.product-image-crop-controls label {
+    display: grid;
+    gap: 7px;
+    color: #333333;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.product-image-crop-controls select {
+    min-height: 38px;
+    padding: 0 9px;
+    border: 1px solid #bdbdbd;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #000000;
+}
+
+.product-image-crop-zoom input {
+    width: 100%;
+    accent-color: #000000;
+}
+
+.product-image-crop-error {
+    margin: 13px 0 0;
+    color: #000000;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.product-image-crop-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 9px;
+    margin-top: 20px;
+    padding-top: 15px;
+    border-top: 1px solid #e5e5e5;
+}
+
+.product-image-crop-actions button {
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid #000000;
+    border-radius: 5px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 650;
+    cursor: pointer;
+}
+
+.product-image-crop-actions button:focus-visible,
+.product-image-crop-controls :focus-visible {
+    outline: 2px solid #000000;
+    outline-offset: 2px;
+}
+
+.product-image-crop-actions button:disabled {
+    cursor: wait;
+    opacity: .6;
+}
+
+.product-image-crop-secondary {
+    background: #ffffff;
+    color: #000000;
+}
+
+.product-image-crop-primary {
+    background: #000000;
+    color: #ffffff;
+}
+
+@media (max-width: 560px) {
+    .product-image-crop-backdrop {
+        padding: 8px;
+    }
+
+    .product-image-crop-dialog {
+        max-height: 96vh;
+        padding: 14px;
+    }
+
+    .product-image-crop-stage {
+        height: 48vh;
+        min-height: 210px;
+        margin: 13px 0;
+    }
+
+    .product-image-crop-controls {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+
+    .product-image-crop-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+}

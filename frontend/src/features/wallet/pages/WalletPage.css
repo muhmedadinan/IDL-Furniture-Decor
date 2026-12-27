@@ -1,0 +1,73 @@
+.customer-wallet-page {
+    width: min(1180px, calc(100% - 40px));
+    min-height: 55vh;
+    margin: 0 auto;
+    padding: 38px 0 72px;
+    color: #111;
+}
+
+.customer-wallet-heading { margin-bottom: 30px; }
+.customer-wallet-heading h1 { margin: 5px 0 8px; font-size: clamp(2rem, 4vw, 2.7rem); }
+.customer-wallet-heading > p:last-child { color: #555; }
+.customer-wallet-eyebrow { margin: 0; color: #666; font-size: .75rem; letter-spacing: .14em; }
+.customer-wallet-balances { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 28px; }
+.customer-wallet-balance-card { display: flex; min-width: 0; align-items: center; gap: 15px; padding: 20px; border: 1px solid #e5e5e5; background: #fff; }
+.customer-wallet-balance-card > div { min-width: 0; }
+.customer-wallet-balance-card p { margin: 0 0 5px; color: #555; font-size: .9rem; }
+.customer-wallet-balance-card strong { display: block; font-size: clamp(1.35rem, 3vw, 1.8rem); overflow-wrap: anywhere; }
+.customer-wallet-balance-card > div > span { display: block; margin-top: 5px; color: #666; font-size: .82rem; }
+.customer-wallet-balance-icon { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; border: 1px solid #ddd; border-radius: 50%; }
+.customer-wallet-balance-icon svg { width: 20px; height: 20px; }
+.customer-wallet-currency { margin-left: auto; color: #666; font-size: .8rem; }
+.customer-wallet-history { border: 1px solid #e5e5e5; background: #fff; }
+.customer-wallet-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 18px 20px; border-bottom: 1px solid #e5e5e5; }
+.customer-wallet-history-heading h2 { margin: 5px 0 0; font-size: 1.15rem; }
+.customer-wallet-history-heading > span { color: #666; font-size: .86rem; }
+.customer-wallet-transaction { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto minmax(145px, auto); gap: 14px; align-items: center; padding: 16px 20px; border-bottom: 1px solid #eee; }
+.customer-wallet-transaction:last-child { border-bottom: 0; }
+.customer-wallet-entry-indicator { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid #bbb; border-radius: 50%; }
+.customer-wallet-entry-indicator svg { width: 18px; height: 18px; }
+.customer-wallet-entry-indicator.is-credit, .customer-wallet-entry-type.is-credit, .customer-wallet-transaction-amounts strong.is-credit { color: #111; }
+.customer-wallet-entry-indicator.is-debit, .customer-wallet-entry-type.is-debit, .customer-wallet-transaction-amounts strong.is-debit { color: #555; }
+.customer-wallet-transaction-reason { min-width: 0; }
+.customer-wallet-transaction-reason strong { display: block; overflow-wrap: anywhere; font-size: .92rem; }
+.customer-wallet-transaction-reason time { display: block; margin-top: 4px; color: #666; font-size: .8rem; }
+.customer-wallet-entry-type { font-size: .8rem; font-weight: 600; }
+.customer-wallet-transaction-amounts { text-align: right; }
+.customer-wallet-transaction-amounts strong { display: block; white-space: nowrap; font-size: .95rem; }
+.customer-wallet-transaction-amounts span { display: block; margin-top: 4px; color: #666; font-size: .78rem; white-space: nowrap; }
+.customer-wallet-empty { display: grid; justify-items: center; gap: 7px; padding: 42px 20px; text-align: center; }
+.customer-wallet-empty p { margin: 0; font-weight: 600; }
+.customer-wallet-empty span { color: #666; font-size: .9rem; }
+.customer-wallet-pagination { display: flex; align-items: center; justify-content: center; gap: 18px; padding: 15px; border-top: 1px solid #e5e5e5; }
+.customer-wallet-pagination span { color: #555; font-size: .88rem; }
+.customer-wallet-pagination button, .customer-wallet-state button, .customer-wallet-error button { min-height: 38px; padding: 7px 12px; border: 1px solid #111; background: #fff; color: #111; font: inherit; cursor: pointer; }
+.customer-wallet-pagination button:disabled, .customer-wallet-state button:disabled, .customer-wallet-error button:disabled { cursor: not-allowed; opacity: .55; }
+.customer-wallet-loading { display: grid; min-height: 220px; place-items: center; }
+.customer-wallet-state { display: grid; justify-items: center; gap: 10px; padding: 40px 20px; border: 1px solid #e5e5e5; text-align: center; }
+.customer-wallet-state h2, .customer-wallet-state p { margin: 0; }
+.customer-wallet-state p { color: #555; }
+.customer-wallet-error { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; padding: 12px 15px; border: 1px solid #ccc; background: #f7f7f7; }
+.customer-wallet-error p { margin: 0; }
+.customer-wallet-refreshing { margin: 0 0 12px; color: #555; font-size: .88rem; }
+.customer-wallet-refresh-controls { display: flex; justify-content: flex-end; margin: 0 0 12px; }
+.customer-wallet-refresh-controls button { min-height: 36px; padding: 6px 11px; border: 1px solid #111; background: #fff; color: #111; font: inherit; cursor: pointer; }
+.customer-wallet-refresh-controls button:disabled { cursor: not-allowed; opacity: .55; }
+.customer-wallet-page a:focus-visible, .customer-wallet-page button:focus-visible { outline: 2px solid #111; outline-offset: 3px; }
+
+@media (max-width: 700px) {
+    .customer-wallet-page { width: min(100% - 28px, 520px); padding: 28px 0 48px; }
+    .customer-wallet-balances { grid-template-columns: 1fr; }
+    .customer-wallet-transaction { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; padding: 14px; }
+    .customer-wallet-entry-type { display: none; }
+    .customer-wallet-transaction-amounts { grid-column: 2 / 4; display: flex; justify-content: space-between; gap: 8px; text-align: left; }
+    .customer-wallet-transaction-amounts span { text-align: right; }
+}
+
+@media (max-width: 420px) {
+    .customer-wallet-history-heading { align-items: flex-start; padding: 15px; }
+    .customer-wallet-transaction-amounts { flex-direction: column; }
+    .customer-wallet-transaction-amounts span { text-align: left; }
+    .customer-wallet-pagination { gap: 10px; }
+    .customer-wallet-pagination button { padding-inline: 9px; }
+}
