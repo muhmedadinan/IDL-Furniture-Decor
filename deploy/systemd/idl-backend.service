@@ -1,0 +1,55 @@
+# Systemd unit template for IDL Furniture & Decor Django backend (Ubuntu 24.04).
+#
+# Install to: /etc/systemd/system/idl-backend.service
+# Enable with: sudo systemctl daemon-reload && sudo systemctl enable --now idl-backend
+#
+# Assumptions:
+# - Non-root service user/group: idl:idl (create before enabling).
+# - Repository checkout: /srv/idl-furniture-decor
+# - Python virtualenv: /srv/idl-furniture-decor/backend/venv
+# - Secrets file (outside repo, chmod 640 root:idl): /etc/idl-furniture/backend.env
+# - Loopback TCP bind (127.0.0.1:8000); no Unix socket directory is required.
+# - Local PostgreSQL and Redis services. If either is hosted remotely (e.g., RDS
+#   or ElastiCache), remove that local .service entry from After=.
+# - Runtime writes go to PostgreSQL, Redis, Cloudinary, and journald. No local
+#   writable path inside /srv/ is required by Gunicorn.
+
+[Unit]
+Description=IDL Furniture & Decor Gunicorn Backend
+Wants=network-online.target
+After=network-online.target postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=idl
+Group=idl
+WorkingDirectory=/srv/idl-furniture-decor/backend
+EnvironmentFile=/etc/idl-furniture/backend.env
+
+ExecStart=/srv/idl-furniture-decor/backend/venv/bin/gunicorn -c /srv/idl-furniture-decor/deploy/gunicorn/gunicorn.conf.py
+ExecReload=/bin/kill -s HUP $MAINPID
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=idl-backend
+
+# Security hardening.
+# Note: Django spills uploaded files >2.5 MB (FILE_UPLOAD_MAX_MEMORY_SIZE) to
+# /tmp via TemporaryUploadedFile. With PrivateTmp=true, ensure /tmp has enough
+# free disk space for concurrent 45 MB product-image uploads.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
