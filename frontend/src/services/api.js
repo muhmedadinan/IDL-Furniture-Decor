@@ -46,12 +46,18 @@ const clearSessionAndRedirect = () => {
 const normalizedEndpoint = (url) => {
     if (!url) return "";
     const configuredBaseURL = api.defaults.baseURL || window.location.origin;
-    const baseURL = `${configuredBaseURL.replace(/\/+$/, "")}/`;
-    const basePath = new URL(baseURL).pathname.replace(/\/+$/, "");
-    const requestPath = new URL(url, baseURL).pathname;
-    return requestPath.startsWith(`${basePath}/`)
-        ? requestPath.slice(basePath.length + 1)
-        : requestPath.replace(/^\/+/, "");
+    try {
+        const base = new URL(`${configuredBaseURL.replace(/\/+$/, "")}/`);
+        const resolved = new URL(url, base);
+        if (resolved.origin !== base.origin) return "";
+        const basePath = base.pathname.replace(/\/+$/, "");
+        const requestPath = resolved.pathname;
+        return requestPath.startsWith(`${basePath}/`)
+            ? requestPath.slice(basePath.length + 1)
+            : requestPath.replace(/^\/+/, "");
+    } catch {
+        return "";
+    }
 };
 
 const tokenRefreshURL = () => {
@@ -86,14 +92,14 @@ const isRefreshableEndpoint = (url, role) => {
 };
 
 const isProtectedEndpointForRole = (url, role) => {
-    if (!url) return false;
+    const endpoint = normalizedEndpoint(url);
+    if (!endpoint) return false;
 
     if (role === "admin") {
-        return url.startsWith("admin/") && !url.startsWith("admin/auth/login/");
+        return endpoint.startsWith("admin/") && !endpoint.startsWith("admin/auth/login/");
     }
 
     if (role === "customer") {
-        const endpoint = normalizedEndpoint(url);
         if (endpoint.startsWith("cart/") || endpoint.startsWith("wishlist/") || endpoint.startsWith("wallet/") || endpoint.startsWith("coupons/")) return true;
         if (endpoint.startsWith("orders/") || endpoint.startsWith("commerce/")) return true;
         return [
@@ -103,7 +109,7 @@ const isProtectedEndpointForRole = (url, role) => {
             "accounts/change-email/",
             "accounts/verify-email-change/",
             "accounts/google-link/",
-        ].some((prefix) => url.startsWith(prefix));
+        ].some((prefix) => endpoint.startsWith(prefix));
     }
 
     return false;

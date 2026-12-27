@@ -153,6 +153,109 @@ def _validate_https_origins(setting_name, origins):
             )
 
 
+def _database_options(*, connect_timeout, sslmode):
+    if connect_timeout <= 0:
+        raise ImproperlyConfigured('DB_CONNECT_TIMEOUT must be a positive integer.')
+    options = {'connect_timeout': connect_timeout}
+    normalized_sslmode = (sslmode or '').strip().lower()
+    if normalized_sslmode:
+        allowed_sslmodes = {
+            'disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full',
+        }
+        if normalized_sslmode not in allowed_sslmodes:
+            raise ImproperlyConfigured(
+                'DB_SSLMODE must be one of disable, allow, prefer, require, verify-ca, or verify-full.'
+            )
+        options['sslmode'] = normalized_sslmode
+    return options
+
+
+def _validate_port(setting_name, value):
+    if value < 1 or value > 65535:
+        raise ImproperlyConfigured(f'{setting_name} must be between 1 and 65535.')
+    return value
+
+
+def _logging_configuration(level):
+    normalized = (level or 'INFO').strip().upper()
+    if normalized not in {'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'}:
+        raise ImproperlyConfigured(
+            'DJANGO_LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, or CRITICAL.'
+        )
+    return {
+        'version': 1,
+        'disable_existing_loggers': False,
+        'formatters': {
+            'structured': {
+                'format': '%(asctime)s %(levelname)s %(name)s %(message)s',
+            },
+        },
+        'handlers': {
+            'console': {
+                'class': 'logging.StreamHandler',
+                'formatter': 'structured',
+            },
+        },
+        'root': {
+            'handlers': ['console'],
+            'level': normalized,
+        },
+        'loggers': {
+            'django.server': {
+                'handlers': ['console'],
+                'level': 'INFO',
+                'propagate': False,
+            },
+            'django.request': {
+                'handlers': ['console'],
+                'level': 'WARNING',
+                'propagate': False,
+            },
+            'django.security': {
+                'handlers': ['console'],
+                'level': 'WARNING',
+                'propagate': False,
+            },
+        },
+    }
+
+
+def _validate_production_service_env(environ):
+    """Validate required service settings in production without echoing values."""
+    required_names = (
+        'DB_NAME',
+        'DB_USER',
+        'DB_PASSWORD',
+        'DB_HOST',
+        'CLOUDINARY_CLOUD_NAME',
+        'CLOUDINARY_API_KEY',
+        'CLOUDINARY_API_SECRET',
+        'RAZORPAY_KEY_SECRET',
+        'RAZORPAY_WEBHOOK_SECRET',
+        'EMAIL_HOST_USER',
+        'EMAIL_HOST_PASSWORD',
+    )
+    missing = [name for name in required_names if not (environ.get(name) or '').strip()]
+    if missing:
+        raise ImproperlyConfigured(
+            'Missing required production environment variables: ' + ', '.join(missing) + '.'
+        )
+
+    razorpay_mode = (environ.get('RAZORPAY_MODE') or '').strip().lower()
+    razorpay_key_id = (environ.get('RAZORPAY_KEY_ID') or '').strip()
+    if razorpay_mode != 'test':
+        raise ImproperlyConfigured('RAZORPAY_MODE must be set to test in this deployment phase.')
+    if not razorpay_key_id.startswith('rzp_test_'):
+        raise ImproperlyConfigured('RAZORPAY_KEY_ID must be a Razorpay Test Mode key (rzp_test_).')
+
+    db_port = (environ.get('DB_PORT') or '5432').strip()
+    try:
+        parsed_db_port = int(db_port)
+    except ValueError as exc:
+        raise ImproperlyConfigured('DB_PORT must be an integer between 1 and 65535.') from exc
+    _validate_port('DB_PORT', parsed_db_port)
+
+
 def _validate_production_configuration(
     *,
     debug,
@@ -166,6 +269,7 @@ def _validate_production_configuration(
     hsts_seconds,
     hsts_include_subdomains,
     hsts_preload,
+    service_env=None,
 ):
     if os.getenv('DEBUG') is None:
         raise ImproperlyConfigured('DEBUG must be explicitly set to False in production.')
@@ -218,6 +322,8 @@ def _validate_production_configuration(
         raise ImproperlyConfigured(
             'HSTS preload requires subdomain coverage and at least one year of HSTS.'
         )
+    if service_env is not None:
+        _validate_production_service_env(service_env)
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
@@ -274,6 +380,7 @@ if DJANGO_ENV == 'production':
         hsts_seconds=SECURE_HSTS_SECONDS,
         hsts_include_subdomains=SECURE_HSTS_INCLUDE_SUBDOMAINS,
         hsts_preload=SECURE_HSTS_PRELOAD,
+        service_env=os.environ,
     )
 
 # Application definition
@@ -351,6 +458,16 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
+DB_PORT = str(_validate_port('DB_PORT', _environment_integer('DB_PORT', 5432)))
+DB_CONN_MAX_AGE = _environment_integer('DB_CONN_MAX_AGE', 60 if DJANGO_ENV == 'production' else 0)
+DB_CONN_HEALTH_CHECKS = _environment_bool(
+    'DB_CONN_HEALTH_CHECKS',
+    default=(DJANGO_ENV == 'production'),
+    strict=(DJANGO_ENV == 'production'),
+)
+DB_CONNECT_TIMEOUT = _environment_integer('DB_CONNECT_TIMEOUT', 10)
+DB_SSLMODE = os.getenv('DB_SSLMODE', '').strip().lower()
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
@@ -358,7 +475,13 @@ DATABASES = {
         'USER': os.getenv('DB_USER'),
         'PASSWORD': os.getenv('DB_PASSWORD'),
         'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-        'PORT': os.getenv('DB_PORT', '5432'),
+        'PORT': DB_PORT,
+        'CONN_MAX_AGE': DB_CONN_MAX_AGE,
+        'CONN_HEALTH_CHECKS': DB_CONN_HEALTH_CHECKS,
+        'OPTIONS': _database_options(
+            connect_timeout=DB_CONNECT_TIMEOUT,
+            sslmode=DB_SSLMODE,
+        ),
     }
 }
 
@@ -489,14 +612,27 @@ CACHES = {
 # Email Configuration
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
-EMAIL_HOST = 'smtp.gmail.com'
-EMAIL_PORT = 587
-EMAIL_USE_TLS = True
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com').strip() or 'smtp.gmail.com'
+EMAIL_PORT = _validate_port('EMAIL_PORT', _environment_integer('EMAIL_PORT', 587))
+EMAIL_USE_TLS = _environment_bool(
+    'EMAIL_USE_TLS', default=True, strict=(DJANGO_ENV == 'production')
+)
+EMAIL_USE_SSL = _environment_bool(
+    'EMAIL_USE_SSL', default=False, strict=(DJANGO_ENV == 'production')
+)
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured('EMAIL_USE_TLS and EMAIL_USE_SSL cannot both be enabled.')
+EMAIL_TIMEOUT = _environment_integer('EMAIL_TIMEOUT', 15)
+if EMAIL_TIMEOUT <= 0:
+    raise ImproperlyConfigured('EMAIL_TIMEOUT must be a positive integer.')
 
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD')
 
-DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', '').strip() or EMAIL_HOST_USER
+
+# Structured console logging suitable for Gunicorn/systemd journald capture.
+LOGGING = _logging_configuration(os.getenv('DJANGO_LOG_LEVEL'))
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'

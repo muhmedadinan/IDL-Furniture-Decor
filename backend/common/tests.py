@@ -179,7 +179,70 @@ class CloudinaryImageStorageTests(SimpleTestCase):
             "../../avatar.jpg",
             "unexpected/avatar.jpg",
             "product_images/product_1/../avatar.jpg",
+            "store/",
+            "store/../avatar.jpg",
+            "store/sub/../logo.png",
+            "/store/logo.png",
+            "store\\..\\logo.png",
         ):
             with self.subTest(name=name):
                 with self.assertRaises(SuspiciousFileOperation):
                     self.storage.url(name)
+
+    @patch("common.storage.cloudinary.uploader.upload")
+    @patch.object(CloudinaryImageStorage, "exists", return_value=False)
+    def test_upload_uses_stable_store_folder_and_returns_storage_name(
+        self, _exists, upload
+    ):
+        upload.return_value = {
+            "public_id": "idl-furniture/store-images/logo",
+            "secure_url": "https://res.cloudinary.com/test-cloud/image/upload/logo.png",
+        }
+        content = ContentFile(b"image-bytes", name="logo.png")
+
+        stored_name = self.storage.save("store/logo.png", content)
+
+        self.assertEqual(stored_name, "store/logo.png")
+        upload.assert_called_once()
+        self.assertEqual(upload.call_args.kwargs["folder"], "idl-furniture/store-images")
+        self.assertEqual(upload.call_args.kwargs["public_id"], "logo")
+        self.assertEqual(upload.call_args.kwargs["format"], "png")
+        self.assertFalse(upload.call_args.kwargs["overwrite"])
+
+    @patch("common.storage.cloudinary.utils.cloudinary_url")
+    def test_url_uses_dedicated_store_folder(self, cloudinary_url):
+        cloudinary_url.return_value = (
+            "https://res.cloudinary.com/test-cloud/image/upload/idl-furniture/store-images/logo.png",
+            {},
+        )
+
+        url = self.storage.url("store/logo.png")
+
+        self.assertEqual(
+            url,
+            "https://res.cloudinary.com/test-cloud/image/upload/idl-furniture/store-images/logo.png",
+        )
+        cloudinary_url.assert_called_once_with(
+            "idl-furniture/store-images/logo",
+            format="png",
+            secure=True,
+        )
+
+    def test_store_logo_name_generates_secure_cloudinary_url(self):
+        url = self.storage.url("store/brand-logo.webp")
+
+        self.assertTrue(url.startswith("https://res.cloudinary.com/test-cloud/image/upload/"))
+        self.assertTrue(url.endswith("/idl-furniture/store-images/brand-logo.webp"))
+
+    @patch("common.storage.cloudinary.uploader.destroy")
+    def test_delete_removes_store_logo_cloudinary_asset(self, destroy):
+        destroy.return_value = {"result": "ok"}
+
+        self.storage.delete("store/logo.png")
+
+        destroy.assert_called_once_with(
+            "idl-furniture/store-images/logo",
+            resource_type="image",
+            type="upload",
+            invalidate=True,
+        )

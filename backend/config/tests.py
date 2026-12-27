@@ -3,15 +3,27 @@ from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase
+from django.urls import reverse
 
 from .settings import (
     CACHES,
+    DATABASES,
+    EMAIL_HOST,
+    EMAIL_PORT,
+    EMAIL_TIMEOUT,
+    EMAIL_USE_SSL,
+    EMAIL_USE_TLS,
+    LOGGING,
     REST_FRAMEWORK,
     SIMPLE_JWT,
     _cache_configuration,
+    _database_options,
     _environment_bool,
+    _logging_configuration,
     _trusted_proxy_ssl_header,
+    _validate_port,
     _validate_production_configuration,
+    _validate_production_service_env,
 )
 
 
@@ -191,3 +203,92 @@ class ProductionSecuritySettingsTests(SimpleTestCase):
         ):
             with self.assertRaisesMessage(ImproperlyConfigured, 'HTTP_X_FORWARDED_PROTO'):
                 _trusted_proxy_ssl_header()
+
+
+class ProductionHardeningTests(SimpleTestCase):
+    def _valid_service_env(self):
+        return {
+            'DB_NAME': 'idl_prod',
+            'DB_USER': 'idl_app',
+            'DB_PASSWORD': 'do-not-leak-db-password',
+            'DB_HOST': '127.0.0.1',
+            'DB_PORT': '5432',
+            'CLOUDINARY_CLOUD_NAME': 'test-cloud',
+            'CLOUDINARY_API_KEY': 'test-key',
+            'CLOUDINARY_API_SECRET': 'do-not-leak-cloudinary-secret',
+            'RAZORPAY_MODE': 'test',
+            'RAZORPAY_KEY_ID': 'rzp_test_placeholder123',
+            'RAZORPAY_KEY_SECRET': 'do-not-leak-rzp-secret',
+            'RAZORPAY_WEBHOOK_SECRET': 'do-not-leak-webhook-secret',
+            'EMAIL_HOST_USER': 'sender@example.com',
+            'EMAIL_HOST_PASSWORD': 'do-not-leak-email-password',
+        }
+
+    def test_logging_configuration_uses_console_handler_and_validates_level(self):
+        self.assertIn('console', LOGGING['handlers'])
+        self.assertEqual(LOGGING['root']['handlers'], ['console'])
+        self.assertEqual(_logging_configuration('warning')['root']['level'], 'WARNING')
+        self.assertEqual(_logging_configuration(None)['root']['level'], 'INFO')
+        with self.assertRaisesMessage(ImproperlyConfigured, 'DJANGO_LOG_LEVEL'):
+            _logging_configuration('VERBOSE')
+
+    def test_database_options_configure_timeout_and_sslmode(self):
+        self.assertEqual(
+            _database_options(connect_timeout=10, sslmode=''),
+            {'connect_timeout': 10},
+        )
+        self.assertEqual(
+            _database_options(connect_timeout=15, sslmode='REQUIRE'),
+            {'connect_timeout': 15, 'sslmode': 'require'},
+        )
+        self.assertIn('connect_timeout', DATABASES['default']['OPTIONS'])
+        with self.assertRaisesMessage(ImproperlyConfigured, 'DB_CONNECT_TIMEOUT'):
+            _database_options(connect_timeout=0, sslmode='')
+        with self.assertRaisesMessage(ImproperlyConfigured, 'DB_SSLMODE'):
+            _database_options(connect_timeout=10, sslmode='insecure')
+
+    def test_email_defaults_and_port_validation(self):
+        self.assertTrue(EMAIL_HOST)
+        self.assertTrue(1 <= EMAIL_PORT <= 65535)
+        self.assertFalse(EMAIL_USE_TLS and EMAIL_USE_SSL)
+        self.assertGreater(EMAIL_TIMEOUT, 0)
+        with self.assertRaisesMessage(ImproperlyConfigured, 'DB_PORT'):
+            _validate_port('DB_PORT', 70000)
+        with self.assertRaisesMessage(ImproperlyConfigured, 'EMAIL_PORT'):
+            _validate_port('EMAIL_PORT', 0)
+
+    def test_production_service_env_accepts_valid_test_mode_config(self):
+        _validate_production_service_env(self._valid_service_env())
+
+    def test_production_service_env_rejects_missing_or_live_razorpay_without_leaking(self):
+        missing_env = self._valid_service_env()
+        missing_env['CLOUDINARY_API_SECRET'] = ''
+        with self.assertRaisesMessage(ImproperlyConfigured, 'CLOUDINARY_API_SECRET') as ctx:
+            _validate_production_service_env(missing_env)
+        self.assertNotIn('do-not-leak', str(ctx.exception))
+
+        live_mode_env = self._valid_service_env()
+        live_mode_env['RAZORPAY_MODE'] = 'live'
+        with self.assertRaisesMessage(ImproperlyConfigured, 'RAZORPAY_MODE') as ctx:
+            _validate_production_service_env(live_mode_env)
+        self.assertNotIn('do-not-leak', str(ctx.exception))
+
+        live_key_env = self._valid_service_env()
+        live_key_env['RAZORPAY_KEY_ID'] = 'rzp_live_shouldnotwork'
+        with self.assertRaisesMessage(ImproperlyConfigured, 'RAZORPAY_KEY_ID') as ctx:
+            _validate_production_service_env(live_key_env)
+        self.assertNotIn('rzp_live_shouldnotwork', str(ctx.exception))
+
+        bad_port_env = self._valid_service_env()
+        bad_port_env['DB_PORT'] = 'not-a-port'
+        with self.assertRaisesMessage(ImproperlyConfigured, 'DB_PORT'):
+            _validate_production_service_env(bad_port_env)
+
+    def test_health_endpoint_returns_minimal_ok_without_auth(self):
+        url = reverse('health-check')
+        self.assertEqual(url, '/api/health/')
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'status': 'ok'})
+        post_response = self.client.post(url)
+        self.assertEqual(post_response.status_code, 405)

@@ -22,6 +22,7 @@ globalThis.window = {
 };
 
 const { default: api } = await import("./api.js");
+const { validateApiBaseUrl } = await import("../../vite.config.js");
 const originalAxiosPost = axios.post;
 
 const unauthorized = (config) => {
@@ -380,5 +381,109 @@ describe("shared API JWT refresh", () => {
 
         assert.equal(refreshCalls, 1);
         assert.equal(requestCalls, 2);
+    });
+});
+
+describe("VITE_API_BASE_URL build validation", () => {
+    test("rejects missing or empty values in production without leaking values", () => {
+        for (const value of [undefined, "", "   "]) {
+            assert.throws(
+                () => validateApiBaseUrl(value, { mode: "production" }),
+                /VITE_API_BASE_URL must be configured for production builds\./,
+            );
+        }
+    });
+
+    test("rejects malformed URLs and credentials/query/fragment without echoing input", () => {
+        const secretUrl = "https://user:do-not-leak@api.example.com/api";
+        assert.throws(
+            () => validateApiBaseUrl("not-a-valid-url", { mode: "production" }),
+            (error) => /valid absolute URL/.test(error.message) && !error.message.includes("not-a-valid-url"),
+        );
+        assert.throws(
+            () => validateApiBaseUrl(secretUrl, { mode: "production" }),
+            (error) => /credentials, query parameters, or fragments/.test(error.message) && !error.message.includes("do-not-leak"),
+        );
+    });
+
+    test("rejects HTTP in production and accepts HTTPS", () => {
+        assert.throws(
+            () => validateApiBaseUrl("http://api.example.com/api", { mode: "production" }),
+            (error) => /must use HTTPS/.test(error.message) && !error.message.includes("api.example.com"),
+        );
+        assert.throws(
+            () => validateApiBaseUrl("http://127.0.0.1:8000/api", { mode: "production" }),
+            /must use HTTPS/,
+        );
+        assert.equal(
+            validateApiBaseUrl("https://api.example.com/api", { mode: "production" }),
+            "https://api.example.com/api",
+        );
+    });
+
+    test("allows omitted or localhost HTTP URLs in development and rejects non-local HTTP", () => {
+        assert.equal(validateApiBaseUrl(undefined, { mode: "development" }), "");
+        assert.equal(
+            validateApiBaseUrl("http://localhost:8000/api", { mode: "development" }),
+            "http://localhost:8000/api",
+        );
+        assert.equal(
+            validateApiBaseUrl("http://127.0.0.1:8000/api", { mode: "development" }),
+            "http://127.0.0.1:8000/api",
+        );
+        assert.throws(
+            () => validateApiBaseUrl("http://api.example.com/api", { mode: "development" }),
+            (error) => /HTTPS or a localhost HTTP URL/.test(error.message) && !error.message.includes("api.example.com"),
+        );
+    });
+});
+
+describe("protected endpoint normalization", () => {
+    const forbidden = (config) => new axios.AxiosError("Forbidden", "ERR_BAD_REQUEST", config, null, {
+        status: 403,
+        statusText: "Forbidden",
+        headers: {},
+        config,
+        data: { detail: "Forbidden" },
+    });
+
+    test("treats leading slashes, query strings, and same-origin API URLs as protected", async () => {
+        for (const url of [
+            "/accounts/profile/?tab=security",
+            "http://api.test/api/accounts/addresses/?page=1",
+            "/api/orders/?status=paid",
+        ]) {
+            setCustomerSession();
+            window.location.assignedPath = null;
+            api.defaults.adapter = async (config) => { throw forbidden(config); };
+            await assert.rejects(api.get(url));
+            assert.equal(window.location.assignedPath, "/login", `Expected redirect for ${url}`);
+        }
+
+        sessionStorage.setItem("access_token", "admin-access");
+        sessionStorage.setItem("refresh_token", "admin-refresh");
+        sessionStorage.setItem("user", JSON.stringify({ role: "admin" }));
+        window.location.assignedPath = null;
+        api.defaults.adapter = async (config) => { throw forbidden(config); };
+        await assert.rejects(api.get("/admin/products/?search=sofa"));
+        assert.equal(window.location.assignedPath, "/admin/login");
+    });
+
+    test("excludes external URLs and admin login from protected endpoint redirects", async () => {
+        setCustomerSession();
+        window.location.assignedPath = null;
+        api.defaults.adapter = async (config) => { throw forbidden(config); };
+        await assert.rejects(api.get("https://external.example/api/orders/"));
+        assert.equal(window.location.assignedPath, null);
+        assert.equal(sessionStorage.getItem("access_token"), "expired-access");
+
+        sessionStorage.setItem("access_token", "admin-access");
+        sessionStorage.setItem("refresh_token", "admin-refresh");
+        sessionStorage.setItem("user", JSON.stringify({ role: "admin" }));
+        window.location.assignedPath = null;
+        await assert.rejects(api.get("https://external.example/api/admin/products/"));
+        assert.equal(window.location.assignedPath, null);
+        await assert.rejects(api.get("/admin/auth/login/"));
+        assert.equal(window.location.assignedPath, null);
     });
 });

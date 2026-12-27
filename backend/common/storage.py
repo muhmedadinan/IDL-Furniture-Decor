@@ -40,6 +40,7 @@ class CloudinaryImageStorage(Storage):
 
     profile_folder = "idl-furniture/profile-images"
     product_folder = "idl-furniture/product-images"
+    store_folder = "idl-furniture/store-images"
 
     def _credentials(self):
         environment_names = {
@@ -105,9 +106,12 @@ class CloudinaryImageStorage(Storage):
         elif parts[0] == "product_images" and len(parts) >= 3:
             folder = CloudinaryImageStorage.product_folder
             public_id_path = PurePosixPath(*parts[1:]).with_suffix("").as_posix()
+        elif parts[0] == "store" and len(parts) >= 2:
+            folder = CloudinaryImageStorage.store_folder
+            public_id_path = PurePosixPath(*parts[1:]).with_suffix("").as_posix()
         else:
             raise SuspiciousFileOperation(
-                "Cloudinary storage only accepts profile and product image names."
+                "Cloudinary storage only accepts profile, product, and store image names."
             )
 
         return normalized, folder, public_id_path, suffix
