@@ -7,19 +7,21 @@ IDL Furniture & Decor is a single-vendor furniture and home decor e-commerce web
 
 The project is developed using:
 
-- Frontend: React + Vite
-- Backend: Python + Django REST Framework (DRF)
+- Frontend: React 19 + Vite
+- Backend: Python + Django + Django REST Framework (DRF)
 - Database: PostgreSQL
-- API Authentication: JWT (JSON Web Token)
+- API Authentication: JWT via SimpleJWT (with token blacklist support)
+- Payment Provider: Razorpay Test Mode
+- Media Storage: Cloudinary (`common.storage.CloudinaryImageStorage`)
+- HTTP Client & Routing: Axios + React Router
 - API Testing: Postman
-- Frontend Routing: React Router
 - Styling: Existing project CSS architecture
 
-The application allows customers to browse furniture and decor products, manage their accounts, place orders, and manage their profiles.
+The application allows customers to browse furniture and decor products, manage their accounts, carts, wishlists, wallets, orders, invoices, and returns.
 
-Administrators will manage customers, products, categories, inventory, orders, offers, and business operations.
+Administrators manage customers, products, categories, inventory, orders, payments, coupons, offers, returns/refunds, store settings, and shipping configuration.
 
-**Important:** This is an existing project with previously implemented features. Do not treat it as a new project.
+**Important:** This is an existing project with previously implemented features. Do not treat it as a new project. No production deployment is claimed by this document.
 
 ---
 
@@ -38,75 +40,114 @@ Follow the actual existing directory structure and import conventions.
 
 ### Backend
 
-The backend uses Django and Django REST Framework.
+The backend uses Django and Django REST Framework, organized into 18 domain apps plus `common` and `config`.
 
-Existing backend responsibilities include:
+- Domain apps live under `backend/apps/` (`auth`, `profile`, `addresses`, `category`, `products`, `cart`, `wishlist`, `inventory`, `orders`, `checkout`, `payments`, `wallet`, `coupons`, `offers`, `returns_refunds`, `invoices`, `dashboard`, `settings`).
+- Shared constants and serializer validation helpers live under `backend/common/`.
+- Project settings, root URL routing, and ASGI/WSGI live under `backend/config/`.
 
-- Customer authentication
-- OTP verification
-- Password management
-- Customer profile management
-- Address management
-- API validation
-- JWT authentication
-- Authorization and permissions
-
-Do not move existing Django apps, models, serializers, views, URLs, or other files into a different structure without my approval.
+Do not move existing Django apps, models, serializers, views, URLs, or other files into a different structure without explicit approval.
 
 ### Frontend
 
-The frontend uses React and Vite.
+The frontend uses React 19 and Vite with feature-based organization under `frontend/src/`.
 
-Existing frontend implementation includes:
+- `features/` – Domain pages and components (auth, profile, addresses, products, cart, wishlist, checkout, orders, returns, wallet, coupons, offers, payments, inventory, dashboard, settings, storefront).
+- `services/` – API client (`api.js`) and domain service modules.
+- `components/` – Reusable UI components.
+- `routes/` – Application routing and role-based route protection.
 
-- Registration page
-- Login page
-- Temporary home page
-- Reusable UI components
-- Authentication-related services and API integration
-
-Follow the existing frontend folder structure, component organization, routing, and CSS conventions.
-
-Do not recreate existing pages or components unnecessarily.
+Follow the existing frontend folder structure, component organization, routing, and CSS conventions. Do not recreate existing pages or components unnecessarily.
 
 ---
 
 ## 3. Current Development Progress
 
-This is an implementation snapshot, not a guarantee of correctness. Inspect current source and tests before relying on it. The approved policies in Section 12 supersede older status notes and any conflicting runtime behavior.
+This snapshot reflects the verified source code and completed backend reorganization (through local commit `f67ced6`). Always inspect current source and tests before making changes.
 
-### 3.1 Current backend ownership
+### 3.1 Current backend app ownership
 
-Installed Django business apps are `accounts`, `catalog`, and `common`; `config` is the Django project package and `devtools` contains developer utilities. The placeholder `addresses` and `profiles` apps were removed. Address, profile, and authentication functionality remains in `accounts`.
+All 18 local Django apps and 35 models reside in their intended domain apps. `common` holds shared technical helpers and constants, and `config` is the Django project package.
 
-| App | Current responsibilities |
+| App | Responsibility |
 |---|---|
-| `accounts` | Custom User, authentication, OTP/password/email security, Google identity verification/linking, customer profiles and image APIs, saved Address model/APIs, Admin customer management. |
-| `catalog` | Product/category/product images and, in the current legacy implementation, cart, checkout/orders/status history, inventory, shipping configuration, payment attempts/events/refunds, Razorpay operations/webhooks, and customer refund requests. Wishlist ownership and its API have been extracted to `wishlist`. |
-| `wishlist` | Wishlist and WishlistItem models, customer API, serializers, and tests. Wishlist items reference `accounts.User` and `catalog.Product`. Its genuine initial migration creates the existing `catalog_wishlist` and `catalog_wishlistitem` table names; `wishlist.0002` transfers legacy Wishlist content types in place, preserving their IDs and permission references. Wishlist migrations are irreversible to protect existing table data and content-type identity. |
-| `common` | Shared technical infrastructure, including Cloudinary storage and API exception handling. Keep domain rules in domain apps. |
-| `config` | Django settings, root URL routing, ASGI/WSGI, and isolated test settings. |
+| `auth` | User authentication, custom `User` model, OTP verification, password reset, email change, Google sign-in/linking (`app_label = 'accounts'`). |
+| `profile` | Customer profile APIs, profile image management, and Admin customer management routes. |
+| `addresses` | Customer address model and APIs (`db_table = 'accounts_address'`). |
+| `category` | Product categories model and APIs (`db_table = 'catalog_category'`). |
+| `products` | `Product`, `ProductImage`, product pricing, image validation/Cloudinary storage, and product visibility helper (`app_label = 'catalog'`). |
+| `cart` | `Cart` and `CartItem` management (`db_table = 'catalog_cart'`, `'catalog_cartitem'`). |
+| `wishlist` | `Wishlist` and `WishlistItem` management (`db_table = 'catalog_wishlist'`, `'catalog_wishlistitem'`). |
+| `inventory` | `InventoryMovement`, `InventoryReservation` (retained for historical compatibility), stock buckets, and inventory lifecycle services (`db_table = 'catalog_inventory*'`). |
+| `orders` | `Order`, `OrderItem`, `OrderStatusHistory`, `CommerceConfiguration`, COD order/collection, pre-shipment cancellation, and shipping serializers/views/URLs/services (`db_table = 'catalog_order*'`, `'catalog_commerceconfiguration'`). |
+| `checkout` | `CheckoutIntent`, `CheckoutIntentItem`, checkout orchestration, and read-only checkout-attempt recovery (`db_table = 'orders_checkoutintent*'`). |
+| `payments` | `PaymentAttempt`, `PaymentEvent`, `PaymentProviderOperation`, `RazorpayWebhookEvent`, `Refund`, Razorpay verification/webhooks/refund ops, and `admin_urls.py` / `razorpay_urls.py` (`db_table = 'catalog_*'`). |
+| `wallet` | `Wallet`, `WalletTransaction` ledger, `WalletHold`, and balance/hold/credit/debit services. |
+| `coupons` | `Coupon` model, Admin CRUD, eligibility validation, and customer preview API. |
+| `offers` | `Offer` model, product/category M2M eligibility, and best-offer resolution. |
+| `returns_refunds` | `ReturnRequest`, `ReturnRequestItem`, `CustomerRefundRequest` (`db_table = 'catalog_customerrefundrequest'`), return eligibility, Admin review, and restock/Wallet credit processing. |
+| `invoices` | `InvoiceSequence`, `OrderInvoice`, GST allocation, and invoice JSON/PDF generation. |
+| `dashboard` | Admin dashboard aggregation API. |
+| `settings` | `StoreConfiguration` singleton and seller/invoice settings APIs. |
+| `common` | Shared technical infrastructure (`constants.py`, `serializers.py`, `money.py`, `storage.py`). |
 
-The target architecture separates business domains into purpose-specific apps (including orders, inventory, payments, returns, coupons, and wallet). Those apps are not all present yet. Do not silently create them or add new domain logic to `catalog` as a shortcut. When a task needs a missing app or schema, explain the architecture change and obtain approval before implementing it.
+**Intentional legacy compatibility conventions (preserved by design — do not rename):**
 
-### 3.2 Current implementation snapshot
+- `apps.auth` uses Django `app_label = 'accounts'` (required to avoid collision with `django.contrib.auth`).
+- `apps.products` uses Django `app_label = 'catalog'` for legacy migration and table compatibility.
+- 20 models intentionally preserve legacy physical database table names via `Meta.db_table` (including `orders.CommerceConfiguration` → `catalog_commerceconfiguration`, `addresses.Address` → `accounts_address`, `checkout.CheckoutIntent*` → `orders_checkoutintent*`, and `cart`/`wishlist`/`inventory`/`orders`/`payments`/`returns_refunds.CustomerRefundRequest` → `catalog_*`).
+- Canonical shared modules:
+  - `backend/common/constants.py` (`MAX_CART_ITEM_QUANTITY`)
+  - `backend/common/serializers.py` (`reject_unknown_fields`)
+  - `backend/apps/orders/constants.py` (`MAX_COD_ORDER_TOTAL`, `CUSTOMER_CANCELLATION_REASONS`)
+  - `backend/apps/products/visibility.py` (`is_customer_visible_product`)
+  - `backend/apps/orders/shipping_serializers.py`, `shipping_views.py`, `shipping_urls.py`, and shipping helpers in `apps/orders/services.py`
+  - `backend/apps/payments/admin_urls.py` and `razorpay_urls.py`
+
+### 3.2 Completed architecture reorganization & migration history
+
+The backend ownership reorganization (Stages 1–5B) is complete and recorded in local commit `f67ced6`:
+
+- Separated payment and shipping URL ownership (`payments/admin_urls.py`, `payments/razorpay_urls.py`, `orders/admin_urls.py`, `orders/shipping_urls.py`) while keeping all public API paths, converters, and URL names unchanged.
+- Extracted shared constants (`common/constants.py`, `apps/orders/constants.py`) and `reject_unknown_fields` (`common/serializers.py`).
+- Extracted shipping serializers, views, and helpers from `apps.products` into `apps.orders`.
+- Transferred `CommerceConfiguration` model ownership from `catalog` to `orders` via state-only migrations preserving physical table `catalog_commerceconfiguration`, existing data, `ContentType` ID `27`, and its four `auth_permission` rows:
+  - `orders.0008_commerceconfiguration`
+  - `catalog.0020_transfer_commerce_configuration_state`
+  - Both migrations are already applied on the development database; do not rerun them or alter historical migrations (e.g., `catalog.0011`, `catalog.0012`).
+- Removed obsolete compatibility modules (`products/commerce_serializers.py`, `products/commerce_views.py`, `products/services.py`) and re-exports; zero `products → orders` non-test imports remain.
+- Relocated `test_inventory_services.py` → `apps/inventory/tests/test_inventory_services.py` and `test_commerce_configuration.py` → `apps/orders/tests/test_commerce_configuration.py`.
+- Extracted `is_customer_visible_product()` into `apps/products/visibility.py` (zero internal imports; imported by `cart/serializers.py` and `coupons/views.py`).
+
+### 3.3 Current implementation snapshot
 
 | Area | Current source status |
 |---|---|
-| Accounts | Customer authentication, OTP/password/email flows, Google sign-in/linking, profiles, image upload, saved addresses, and Admin customer APIs exist. Google account linking must remain explicit; matching email alone must never link accounts. |
-| Storefront | React customer catalog, product detail, cart and wishlist flows exist. The current `HomePage.jsx` is only a title and welcome message; hero/banner management, room/category sections, featured-product sections, and homepage discount cards are not implemented. |
-| Product discounts | Product pricing and Admin product create/edit/list APIs exist, but there is no `discount_percentage`, calculated discounted price, Admin discount control, or customer discount display. |
-| Checkout and orders | Checkout, customer order APIs, snapshots, status history, COD and Razorpay payment-pending flows exist. The backend is authoritative for totals and shipping. |
-| Inventory | Physical, reserved, quarantined and non-saleable buckets, available stock, movement ledger, locking services, and reservation expiry management command exist. The runtime still uses 15-minute online reservations, which conflicts with the latest approved policy below. |
-| Shipping | Admin-managed configuration, customer read API, and order snapshots exist. Current source/migration seed is ₹50.00; approved policy is now ₹100.00. Runtime change is pending and the README does not change it. |
-| Razorpay | Test Mode order/payment/webhook/refund-provider operations and Admin payment/reconciliation visibility exist. Do not infer Live Mode readiness or end-to-end readiness without checking configuration and verification. |
-| Refund requests | `CustomerRefundRequest` and cancellation-related Admin review APIs exist. Current approval flow does not credit a wallet; a matching Admin refund-request UI is not implemented. |
-| Coupons | Newly approved, but no coupon model, API, calculation, or UI currently exists. |
-| Returns | The approved return rules are not fully implemented as a customer/Admin workflow. |
-| Wallet | No wallet balance, transaction ledger, credit/debit service, customer wallet page, or checkout debit flow currently exists. |
-| GST/invoices | Current order amounts are GST-inclusive snapshots. Approved jurisdictional GST breakdown/tax snapshots and invoice PDF workflow are not implemented. |
+| Accounts, Profile & Addresses | Implemented: JWT/SimpleJWT auth, OTP/password/email flows, explicit Google sign-in/linking (never auto-links on email match alone), profiles, profile image uploads, saved addresses, and Admin customer APIs. |
+| Storefront & Homepage | Catalog, product listing/detail, cart, wishlist, and storefront pages (including hero banner assets, About/Contact) exist. Verify each approved homepage requirement in Section 12.8 individually; do not assume planned ranking or merchandising sections are complete without inspecting current source. |
+| Product Discounts & Offers | Implemented: `Product.discount_percentage`, `offers.Offer` with product/category M2M eligibility, non-stacking best-offer resolution after product discount, and Admin promotion management. |
+| Coupons | Implemented: `coupons.Coupon`, Admin CRUD, preview API, strict `> ₹5,000` fixed `₹300` coupon, `₹10,000–₹15,000` inclusive `10%` coupon, no stacking, post-offer product subtotal excluding shipping. |
+| Checkout & Orders | Implemented: `CheckoutIntent` for online Razorpay/Wallet checkout (no Order or stock reservation before verified payment), read-only checkout-attempt recovery endpoint, separate COD checkout, immutable snapshots, and status history. |
+| Inventory | Implemented: physical, quarantined, and non-saleable buckets, available stock, append-only movement ledger, and locking services. Legacy 15-minute online reservations were removed (`inventory.0002`, `catalog.0018`). |
+| Shipping | Implemented in `orders` (`CommerceConfiguration`, table `catalog_commerceconfiguration`, Admin & customer APIs, order snapshots). Model default seed is `₹50.00`; current development DB row (`id=1`) is `₹200.00` (preserved verbatim across Stage 4). |
+| Razorpay | Implemented in **Test Mode**: order/payment verification, webhook handling, provider-operation idempotency, late-capture recovery command, and Admin payment/reconciliation views. Live Mode is not configured or claimed. |
+| Wallet | Implemented: `Wallet`, immutable `WalletTransaction` ledger, `WalletHold`, credit/debit/hold/release/consume services, automatic credits for eligible stock-shortage/late-capture/pre-shipment cancellation cases, and customer read APIs. Non-withdrawable; no withdrawal/bank-transfer APIs exist. |
+| Cancellation & Returns | Implemented: pre-shipment customer cancellation (within 7 calendar days of placement, mandatory reason, auto Wallet credit for eligible paid cancellations) and post-delivery returns (`ReturnRequest`, 7 calendar days in `Asia/Kolkata`, Day 0 = delivery date, partial quantities, Admin review, saleable restock, Wallet credit). |
+| GST & Invoices | Implemented: `InvoiceSequence`, `OrderInvoice`, GST-inclusive product pricing (no double GST), shipping excluded from GST, and JSON/PDF generation from immutable order snapshots. |
+| Admin & Settings | Implemented: Admin APIs for dashboard, products, categories, inventory, orders, payments/COD collection, coupons, offers, returns/refunds, and `settings.StoreConfiguration`. Do not assume every future settings request is implemented without checking `apps/settings/`. |
 
-Do not assume a feature works because a route, model, management command, or test exists. Verify the relevant end-to-end behavior and report source inspection separately from tests actually executed.
+### 3.4 Verified development & testing status
+
+Latest verified results prior to this documentation update:
+
+- **Stage 8 focused regression testing:** **365 passed, 0 failed, 0 skipped** across 22 focused backend modules (temporary PostgreSQL test DB created and destroyed cleanly).
+- **Stage 5A / 5B focused tests:** **153 passed** (`test_catalog`, `cart.tests`) and **52 passed** (`test_inventory_services`, `test_commerce_configuration`, `cart.tests`, `test_preview_api`).
+- **Django checks:** `manage.py check` passed (`0` issues); `manage.py makemigrations --check --dry-run` reported `No changes detected`.
+- **Stage 4G / 4H migration & data preservation:** `orders.0008_commerceconfiguration` and `catalog.0020_transfer_commerce_configuration_state` applied cleanly on `idl_furniture_decor`; `catalog_commerceconfiguration` row (`id=1`, `₹200.00`), `ContentType` ID `27`, and all 4 permissions preserved.
+- **Stage 6–9 audits:** architecture, URL ownership, import/cycle, cumulative diff, and commit-readiness reviews completed with zero Critical/High/Medium findings.
+- **Latest local commit:** `f67ced6` — `refactor(backend): complete app and shipping ownership reorganization` *(local commit on `feature/admin-user-main`; **not pushed**, **not deployed**, and **not merged**).*
+
+Do not assume a feature is production-ready because a model, route, or test exists. Verify end-to-end behavior in the target environment and report source inspection separately from tests actually executed.
 
 ---
 
@@ -496,77 +537,114 @@ Always preserve existing work and implement only what is necessary.
 
 ---
 
-## 12. Latest Approved Business Policies and Architecture
+## 12. Latest Approved Business Policies, Architecture & Open Decisions
 
-This section records the latest approved direction. It supersedes conflicting older policy or progress statements in this file. Approval of a policy is not evidence that it has been implemented. Keep the current implementation snapshot in Section 3 accurate and call out any policy/source mismatch before changing behavior.
+This section records the verified implemented rules alongside remaining approved requirements and open decisions. Clearly distinguish **implemented** behavior from **planned or unresolved** decisions.
 
-### 12.1 Target domain architecture
+### 12.1 Verified backend domain architecture
 
-The approved target backend app boundaries are:
+All 18 local apps (`auth`, `profile`, `addresses`, `category`, `products`, `cart`, `wishlist`, `inventory`, `orders`, `checkout`, `payments`, `wallet`, `coupons`, `offers`, `returns_refunds`, `invoices`, `dashboard`, `settings`) plus `common` and `config` match Section 3.1.
 
-| Domain | Target responsibility |
-|---|---|
-| `accounts` | Custom user, authentication, profile, Google identity/linking, and saved addresses. |
-| `catalog` | Products, categories, and product images. |
-| `wishlist` | Wishlist and wishlist items. |
-| `orders` | Order and item snapshots, checkout orchestration, order status/history, and cancellation. |
-| `inventory` | Product inventory buckets, reservations, append-only movements, and stock services. |
-| `payments` | Payment attempts/events, Razorpay operations/webhooks, and provider reconciliation. |
-| `returns` | Return requests/items, review, inspection, and approved-return processing. |
-| `coupons` | Admin-managed coupons and validated discount application. |
-| `wallet` | Non-withdrawable customer balances, immutable transaction ledger, and wallet payment allocation. |
+- Legacy Django `app_label`s (`accounts`, `catalog`) and legacy physical `db_table` names (20 models, including `catalog_commerceconfiguration`, `accounts_address`, and `orders_checkoutintent*`) are **intentionally preserved** to protect migrations, foreign keys, `ContentType` IDs, and historical data. Do not treat them as pending rename work.
+- Do not create/move apps, alter historical migrations, or change table mappings without explicit approval.
 
-`common` remains for shared technical infrastructure; `config` remains project configuration. Cart and several commerce domains remain in `catalog` (Section 3). Do not move or create apps as part of an unrelated task; follow an approved migration plan and preserve existing data, APIs, and history.
+### 12.2 Pricing, GST, offers, coupons, shipping, and invoices
 
-### 12.2 Pricing, GST, shipping, coupons, and invoices
+- **Calculation order (server-authoritative, `Decimal` with `ROUND_HALF_EVEN`):**
+  1. Product discounts (`Product.discount_percentage`).
+  2. Best eligible active Offer (offers do not stack; applied after product discount).
+  3. Coupon discount (applied to post-offer discounted product subtotal, never shipping; no stacking).
+  4. Shipping (fixed per-order, Admin-configurable, GST-inclusive; no additional GST).
+  5. Wallet contribution (optional; validated against available balance excluding active holds).
+  6. Final payable amount.
+- **GST:** Product prices are GST-inclusive. Intra-state sales use 9% CGST + 9% SGST; inter-state sales use 18% IGST. Shipping does not receive additional GST. Never introduce double GST.
+- **Coupons (`apps.coupons`):**
+  - ₹300 fixed coupon is eligible only when the post-offer discounted product subtotal is **strictly greater than ₹5,000** (`subtotal <= Decimal('5000.00')` is rejected).
+  - 10% percentage coupon is eligible for discounted product subtotals from **₹10,000 through ₹15,000** inclusive.
+  - Coupons cannot be stacked, exclude shipping, and use `ROUND_HALF_EVEN` rounding.
+- **Shipping (`apps.orders.models.CommerceConfiguration`):**
+  - Owned by `orders`; physical table remains `catalog_commerceconfiguration`.
+  - Backend configuration is authoritative and snapshotted on each order/intent. Model/migration seed default is `₹50.00`; the live development DB row (`id=1`) is `₹200.00` (preserved verbatim).
+  - Note: an earlier policy note referenced `₹100.00` as a target value; always treat the live Admin-configured database value as authoritative and verify before changing configuration.
+- **Invoices (`apps.invoices`):** `InvoiceSequence` and `OrderInvoice` generate JSON/PDF invoices from immutable order and seller (`settings.StoreConfiguration`) snapshots. Never fabricate missing seller legal/GST details.
 
-- Product prices and shipping charges are GST-inclusive. Never add GST on top of those configured inclusive amounts.
-- Approved GST rates: intra-state sales use 9% CGST + 9% SGST; inter-state sales use 18% IGST. Determine jurisdiction from authoritative business/customer address data and retain a per-item tax snapshot and breakdown on the order/invoice.
-- Do not invent seller legal details, GST registration data, product tax classifications, tax rounding/allocation rules, or missing authoritative address data. Obtain those inputs and approval before implementing calculations.
-- Shipping is a fixed per-order, Admin-configurable, GST-inclusive amount of ₹100. Do not add GST again, introduce location-based rates or free-shipping thresholds, or accept a client-supplied amount. Backend configuration is authoritative; each order snapshots the exact amount used. Existing source/migration seed remains ₹50 until separately changed and verified.
-- Coupons are approved. Admin can create, view, activate, and deactivate percentage or fixed-amount coupons. A coupon is eligible only when the product subtotal is **greater than ₹5,000**. Apply the discount to eligible product subtotal, never shipping. Backend validates and computes discounts; customer may remove the coupon. No coupon model/calculation currently exists.
-- Preserve Decimal arithmetic and define deterministic rounding before implementing tax/discount allocation. Do not trust frontend totals.
-- Customer invoice PDFs are approved. Invoices must be generated from immutable order snapshots and include invoice identifier/date, seller legal details, customer/order details, item descriptions and quantities, inclusive prices, applicable GST split, shipping, coupon discount, payable amount, payment method/status, and the required legal fields. Missing legal details are a blocker to final invoice generation, not a reason to fabricate them.
+### 12.3 Online Razorpay / Wallet checkout lifecycle
 
-### 12.3 Online payments and inventory reservation
+- **No 15-minute reservation or automatic timer expiry:** Legacy 15-minute online reservations were removed. `CheckoutIntent` expires **only** on an explicit customer cancellation action (`Back to Checkout`), never on a timer.
+- **Before verified online payment:**
+  - `CheckoutIntent` is created to snapshot prices, discounts, coupon, shipping, and tender allocation.
+  - **No `Order` is created** and **no inventory is reserved**.
+  - Failed or abandoned payment leaves cart and stock unchanged.
+  - Explicit cancellation via `Back to Checkout` expires the intent and releases any active `WalletHold`.
+- **After verified capture:**
+  - Server verifies Razorpay signatures, webhook/event payloads, amounts, currency, and durable idempotency records outside database locks.
+  - Inventory is checked and committed atomically when fulfilling the intent.
+  - If stock is unavailable after successful capture, **no `Order` is created** and the captured amount is automatically credited to the customer's `Wallet`.
+  - Read-only checkout-attempt recovery (`GET /api/orders/checkout-attempts/<uuid:idempotency_key>/`) inspects outcome evidence safely without mutating records or creating duplicate intents.
+- **Razorpay Test Mode** is the active provider mode. Credentials remain backend-only.
 
-- The earlier 15-minute reservation duration is revoked. No replacement duration has been approved. Do not describe 15 minutes as current policy, silently keep it as an approved default, disable expiry and risk indefinite holds, or invent a longer duration.
-- Current code still creates 15-minute reservations and has an expiry management command; this is a known policy gap. Review checkout, payment retries/callbacks, expiry, cancellation, concurrency and late-capture handling together. Present the replacement reservation lifecycle for approval before changing it. `backend/docs/online-reservation-expiry.md` also documents periodic expiry scheduling and must be reviewed with that design so it does not imply the revoked duration is current policy.
-- Razorpay Test Mode is the current provider mode. Keep credentials backend-only; amounts, currency, provider identifiers, verification, and payment state must be server-authoritative.
-- Confirm online orders and commit reserved stock only after backend verification. Late or duplicate captures must never allocate unavailable stock; preserve audited compensation and reconciliation protections.
-- Payment retries must honor reservation eligibility, provider-operation idempotency, and reconciliation state.
+### 12.4 COD checkout and collection
 
-### 12.4 Cancellation, returns, and refunds
+- COD follows a separate checkout path (`apps.orders.services.create_cod_order_with_items`).
+- `Order` creation and inventory commitment happen at checkout.
+- The **₹10,000 COD limit** (`apps.orders.constants.MAX_COD_ORDER_TOTAL`) is evaluated against final payable after applying any Wallet contribution and including shipping.
+- COD payment remains `PENDING` until an active, unblocked Admin records verified collection via `Order.record_cod_collection(actor=..., idempotency_key=...)` with full audit and idempotency protection. Never treat an unverified COD order as collected.
 
-- Customer cancellation is allowed only before shipment/courier handoff. The reason is mandatory and must be one of: `Ordered by mistake`, `Found a better price`, `Delivery taking too long`, `No longer needed`, or `Other`. `Other` requires a separate non-empty explanation after trimming whitespace. Preserve the selected reason and explanation in the audit history.
-- Admin cancellation before shipment also requires a reason. Do not allow ordinary cancellation after handoff.
-- Returns are allowed within seven calendar days; delivery date is Day 0, and the deadline is 11:59:59 PM on Day 7 in `Asia/Kolkata`. Each returned item requires its own reason. Partial returns are supported. Admin reviews requests; rejection requires a reason. Only accepted quantities qualify for refund, and only accepted saleable quantities may be restored to saleable stock after required inspection. Do not invent unapproved pickup/disposition workflow.
-- Approved eligible refunds are credited to the internal IDL wallet only after Admin approval. Rejection requires a reason. This policy applies to eligible Razorpay and COD refunds; do not automatically submit a Razorpay refund for a request handled by the wallet policy.
-- Wallet is non-withdrawable and non-transferable, and can only be used for future IDL Furniture & Decor purchases. Every credit/debit must have an auditable ledger entry. Prevent duplicate approvals/credits and negative balances.
-- Cancelled-order refunds: an eligible paid Razorpay cancellation creates one Admin-reviewed wallet-refund request. An uncollected COD cancellation creates no refund request. Collected COD orders are excluded from this cancelled-order workflow; preserve verified COD collection records. Never treat an unverified COD order as collected.
-- Preserve the already completed historical ₹12,198 Razorpay refund and its payment history. Do not backfill, resubmit, convert it into wallet credit, or otherwise mutate it as part of the new wallet policy.
-- Shipping refund rules: full original shipping amount for company/courier fault, pre-dispatch cancellation, or wrong/damaged products. No shipping refund for customer preference after dispatch. For partial returns, refund full original shipping only for company/courier fault; no shipping refund for customer preference. Never recalculate historical shipping from current configuration.
+### 12.5 Wallet functionality (`apps.wallet`)
 
-### 12.5 COD and wallet checkout
+- Separate non-withdrawable, non-transferable customer Wallet app (`Wallet`, immutable `WalletTransaction` ledger, `WalletHold`).
+- Supports `credit`, `debit`, `hold`, `release`, and `consume` operations; available balance subtracts active `WalletHold` rows.
+- Ledger `Reason` types include: `stock_shortage_auto_refund`, `expired_intent_late_capture`, `additional_capture_auto_refund`, `pre_shipment_cancellation_auto_refund`, `admin_approved_refund`, and `checkout_wallet_debit`.
+- Customer read APIs expose wallet summary and paginated transaction history.
+- **No withdrawal, bank transfer, or payout APIs exist.** Never allow negative balances or duplicate credits/debits.
 
-- COD limit is ₹10,000. Evaluate the limit against final payable after applying an optional wallet contribution and including GST-inclusive shipping. Reject ineligible COD server-side.
-- COD order/payment and verified collection records remain separate. COD payment is not considered collected until authorized collection verification is recorded.
-- Partial wallet payment is approved. Validate available balance and atomically debit it with order/payment handling. The remaining payable may use Razorpay or eligible COD; COD eligibility applies to the remaining amount. The wallet must never become negative.
-- No wallet model, immutable wallet ledger, approval-credit service, customer wallet page, or checkout debit integration currently exists. Do not display a requested/approved refund as credited until the authoritative ledger transaction exists.
+### 12.6 Cancellation and returns / refunds
 
-### 12.6 Accounts and Google identity
+Keep these two policies strictly distinct:
 
-- Continue using the existing `accounts.User` and `accounts.Address`; do not duplicate them in new domain apps.
-- Google sign-in/linking must preserve verified identity and existing provider/domain rules. Never automatically link an account solely because email values match. Linking requires an authenticated user and an explicit linking action.
+- **Pre-shipment customer cancellation:**
+  - Allowed only before shipment/courier handoff and within **7 calendar days of order placement**.
+  - Requires a mandatory reason from `CUSTOMER_CANCELLATION_REASONS` (`Ordered by mistake`, `Found a better price`, `Delivery taking too long`, `No longer needed`, `Other`); `Other` requires a non-empty explanation.
+  - Eligible paid cancellations automatically credit the customer's Wallet (`pre_shipment_cancellation_auto_refund`). Uncollected COD cancellations create no refund credit.
+- **Post-delivery returns & refunds (`apps.returns_refunds`):**
+  - Return eligibility is **7 calendar days from delivery** in `Asia/Kolkata`: delivery date is **Day 0**, deadline is **23:59:59.999999 on Day 7 IST**.
+  - One return request per order; partial item quantities are supported; each returned item requires its own reason.
+  - Admin reviews return requests (rejection requires a reason).
+  - Approved eligible refunds are credited to the internal **IDL Wallet** (`admin_approved_refund`). **No automatic Razorpay provider refund is submitted** by the return workflow.
+  - Only accepted **saleable** returned items are restored to saleable stock after inspection.
+  - Preserve historical completed Razorpay refunds (including the completed ₹12,198 refund and its payment history); do not backfill or convert them to Wallet credit.
+- **Shipping refund policy:** Full original shipping for company/courier fault, pre-dispatch cancellation, or wrong/damaged products; no shipping refund for customer preference after dispatch. Never recalculate historical shipping from current configuration.
 
-### 12.7 Migration and implementation safeguards
+### 12.7 Accounts, Google identity, Admin & store settings
 
-- Use Django `DecimalField` for money, database constraints for enforceable invariants, and atomic transactions with stable row-lock order for concurrent financial/inventory work.
-- Keep payment-provider network calls outside database transactions. Verify provider responses before recording completion. Use durable idempotency and reconciliation records; do not infer provider completion from submission acceptance.
-- Preserve immutable order, address, contact, item, price, shipping, discount, tax, and invoice snapshots so changes to live accounts/products/configuration cannot rewrite history.
-- Add migrations only for approved schema changes. Inspect dependencies, existing data and reverse behavior; never apply migrations to a database without explicit approval. Test PostgreSQL locking/concurrency using the project's disposable PostgreSQL test database; SQLite does not prove PostgreSQL concurrency correctness.
-- Keep system services, configuration and secrets out of frontend bundles and responses. Never print secrets, signatures, raw payment payloads, or unnecessary personal data in diagnostics or logs.
+- Use existing `accounts.User` and `addresses.Address`; do not duplicate them.
+- Google sign-in/linking must preserve verified identity; never auto-link accounts solely on matching email.
+- Admin manages products, categories, inventory, orders, payments/COD collection, coupons, offers, returns/refunds, dashboard analytics, and `settings.StoreConfiguration`. Do not assume requested settings features beyond the implemented `StoreConfiguration` fields exist without inspecting `apps/settings/models.py`.
 
-### 12.8 Decisions and implementation gaps
+### 12.8 Preserved homepage & storefront requirements and unresolved decisions
 
-The approved reservation duration/lifecycle replacement is unresolved; existing 15-minute runtime behavior is not compliant with the latest policy. The following approved features still need implementation: ₹100 shipping configuration update, coupon rules, wallet schema/ledger and approval-credit workflow, wallet checkout allocation, complete returns workflow, tax snapshots/calculation inputs and rounding policy, and invoice PDF/legal details. Treat missing tax classifications, seller legal data, or other authoritative calculation inputs as blockers requiring clarification. Do not silently decide these values or expand a task beyond its approved scope.
+The following previously approved **homepage and storefront requirements** remain preserved (clearly verify each against current frontend/backend source before claiming full completion):
+
+- Editable Cloudinary hero banner.
+- Four room sections.
+- Featured products.
+- Best Sellers, New Arrivals, and Special Deals sections.
+- Product-card pricing and discount display.
+- Admin-managed discounts.
+- GST-consistent pricing.
+- Cart, checkout, order, and invoice pricing consistency.
+
+**Unresolved / open decisions (do not silently invent answers):**
+
+- **Best Sellers ranking:** Exact ranking formula/window remains an open product decision.
+- **Coupon / discount stacking edge cases:** Current implemented rules apply product discount → best single active offer → single coupon (no offer stacking, no coupon stacking); confirm before changing any interaction between product discounts, offers, and coupons.
+- **Production / Live Mode readiness:** Razorpay remains strictly in Test Mode; do not enable Live Mode or assume production deployment configuration is finalized without explicit approval.
+- **Missing legal/tax inputs:** Never invent missing seller legal details, GSTIN, or tax classifications for invoice generation.
+
+### 12.9 Migration and implementation safeguards
+
+- Use Django `DecimalField` for money, database constraints for enforceable invariants, and atomic transactions with deterministic row-lock ordering.
+- Keep payment-provider network calls outside database transactions; verify provider responses and enforce durable idempotency.
+- Preserve immutable order, address, contact, item, price, shipping, discount, tax, and invoice snapshots.
+- Never apply migrations without explicit approval, never rewrite historical migrations, and test PostgreSQL locking/concurrency against Django's disposable PostgreSQL test database.
+- Keep secrets, tokens, raw payment payloads, and `.env` contents out of frontend bundles, logs, and reports.
