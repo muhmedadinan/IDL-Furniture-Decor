@@ -44,31 +44,41 @@ export default function AdminOrderDetails() {
     const [confirmTarget, setConfirmTarget] = useState(null);
     const [transitioning, setTransitioning] = useState(false);
     const [transitionError, setTransitionError] = useState("");
+    const [reloadKey, setReloadKey] = useState(0);
     const transitionLock = useRef(false);
 
-    const loadOrder = useCallback(async () => {
+    useEffect(() => {
+        let active = true;
+        const load = async () => {
+            try {
+                const response = await getAdminOrder(orderId);
+                if (!active) return;
+                if (!response?.success || !response.order) {
+                    throw new Error(response?.message || "Order could not be loaded.");
+                }
+                setOrder(response.order);
+                setError("");
+            } catch (requestError) {
+                if (active) {
+                    setError(
+                        requestError.response?.data?.message
+                        || requestError.message
+                        || "Order could not be loaded.",
+                    );
+                }
+            } finally {
+                if (active) setLoading(false);
+            }
+        };
+        load();
+        return () => { active = false; };
+    }, [orderId, reloadKey]);
+
+    const handleRetry = () => {
         setLoading(true);
         setError("");
-        try {
-            const response = await getAdminOrder(orderId);
-            if (!response?.success || !response.order) {
-                throw new Error(response?.message || "Order could not be loaded.");
-            }
-            setOrder(response.order);
-        } catch (requestError) {
-            setError(
-                requestError.response?.data?.message
-                || requestError.message
-                || "Order could not be loaded.",
-            );
-        } finally {
-            setLoading(false);
-        }
-    }, [orderId]);
-
-    useEffect(() => {
-        loadOrder();
-    }, [loadOrder]);
+        setReloadKey((value) => value + 1);
+    };
 
     const closeConfirm = useCallback(() => {
         if (transitionLock.current) return;
@@ -131,7 +141,7 @@ export default function AdminOrderDetails() {
             ) : error || !order ? (
                 <div className="admin-management-state" role="alert">
                     <p>{error || "Order not found."}</p>
-                    <button type="button" className="admin-management-secondary" onClick={loadOrder}>
+                    <button type="button" className="admin-management-secondary" onClick={handleRetry}>
                         Try again
                     </button>
                 </div>

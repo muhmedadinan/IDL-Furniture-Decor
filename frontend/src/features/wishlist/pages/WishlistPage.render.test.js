@@ -38,10 +38,10 @@ before(async () => {
         vite.ssrLoadModule("/src/components/common/FeedbackMessage.jsx"),
         vite.ssrLoadModule("/src/components/common/WishlistIconButton.jsx"),
     ]);
-    globalStyles = await readFile(new URL("../../styles/global.css", import.meta.url), "utf8");
+    globalStyles = await readFile(new URL("../../../styles/global.css", import.meta.url), "utf8");
     wishlistActionStyles = await Promise.all([
-        readFile(new URL("../home/ProductListing.css", import.meta.url), "utf8"),
-        readFile(new URL("../home/ProductDetails.css", import.meta.url), "utf8"),
+        readFile(new URL("../../products/pages/ProductListing.css", import.meta.url), "utf8"),
+        readFile(new URL("../../products/pages/ProductDetails.css", import.meta.url), "utf8"),
         readFile(new URL("./WishlistPage.css", import.meta.url), "utf8"),
     ]);
 });

@@ -12,6 +12,7 @@ let CheckoutPage;
 let AuthContext;
 let CartContext;
 let checkoutSource;
+let checkoutUtilsSource;
 let parseWalletContributionPaise;
 let isActiveCheckoutIntent;
 let decimalToPaise;
@@ -23,17 +24,19 @@ before(async () => {
         appType: "custom",
     });
     [
-        { default: CheckoutPage, parseWalletContributionPaise, isActiveCheckoutIntent },
+        { default: CheckoutPage },
         { AuthContext },
         { CartContext },
-        { decimalToPaise },
+        { decimalToPaise, parseWalletContributionPaise, isActiveCheckoutIntent },
         checkoutSource,
+        checkoutUtilsSource,
     ] = await Promise.all([
         vite.ssrLoadModule("/src/features/checkout/pages/CheckoutPage.jsx"),
         vite.ssrLoadModule("/src/context/AuthContext.jsx"),
         vite.ssrLoadModule("/src/context/CartContext.js"),
         vite.ssrLoadModule("/src/utils/checkout.js"),
         readFile(new URL("./CheckoutPage.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../../../utils/checkout.js", import.meta.url), "utf8"),
     ]);
 });
 
@@ -249,7 +252,8 @@ test("Razorpay checkout uses Intent routes and navigates only after an Order is 
 });
 
 test("Back to Checkout cancels only an active Intent after a matching expired response", () => {
-    assert.match(checkoutSource, /isActiveCheckoutIntent = \(intent\) => intent\?\.status === "active"/);
+    assert.match(checkoutUtilsSource, /export function isActiveCheckoutIntent\(intent\)\s*\{\s*return intent\?\.status === "active";\s*\}/);
+    assert.match(checkoutSource, /isActiveCheckoutIntent\(activeIntent\)/);
     assert.match(checkoutSource, /"Back to Checkout"/);
     assert.match(checkoutSource, /response\?\.success === true/);
     assert.match(checkoutSource, /String\(response\.intent\?\.id\) === String\(activeIntent\.id\)/);
@@ -289,7 +293,8 @@ test("verified terminal outcomes remove Back to Checkout while unresolved outcom
     assert.match(checkoutSource.slice(reconciliationStart, inventoryStart), /type: "reconciliation"/);
     assert.doesNotMatch(checkoutSource.slice(reconciliationStart, inventoryStart), /intentTerminal/);
     assert.match(checkoutSource.slice(componentStart, submitHandlerEnd), /if \(outcome\.intentTerminal\) setActiveIntent\(null\)/);
-    assert.match(checkoutSource, /isActiveCheckoutIntent = \(intent\) => intent\?\.status === "active"/);
+    assert.match(checkoutUtilsSource, /export function isActiveCheckoutIntent\(intent\)\s*\{\s*return intent\?\.status === "active";\s*\}/);
+    assert.match(checkoutSource, /isActiveCheckoutIntent\(activeIntent\)/);
 });
 
 test("replayed Wallet compensation is displayed without starting payment or navigating to an Order", () => {

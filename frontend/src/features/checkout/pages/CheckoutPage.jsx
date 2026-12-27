@@ -46,8 +46,10 @@ import {
     checkoutWalletContributionError,
     decimalToPaise,
     initialAddressId,
+    isActiveCheckoutIntent,
     isCodEligible,
     isValidCheckoutOrderId,
+    parseWalletContributionPaise,
     submitCheckoutOnce,
     walletCanCoverCheckout,
 } from "../../../utils/checkout.js";
@@ -64,22 +66,6 @@ const formatPrice = (value) => {
     const amount = Number(value);
     return Number.isFinite(amount) ? currencyFormatter.format(amount) : "Price unavailable";
 };
-
-export const parseWalletContributionPaise = (value) => {
-    const text = String(value ?? "").trim();
-    if (!text) return { amountPaise: 0, error: "" };
-    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) {
-        return { amountPaise: null, error: "Enter a valid Wallet amount with up to two decimal places." };
-    }
-    const [whole, fraction = ""] = text.split(".");
-    const amountPaise = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-    if (!Number.isSafeInteger(amountPaise)) {
-        return { amountPaise: null, error: "Enter a valid Wallet amount." };
-    }
-    return { amountPaise, error: "" };
-};
-
-export const isActiveCheckoutIntent = (intent) => intent?.status === "active";
 
 const getImageUrl = (value) => {
     if (!value) return "";

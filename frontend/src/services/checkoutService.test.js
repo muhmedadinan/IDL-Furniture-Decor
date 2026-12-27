@@ -384,7 +384,7 @@ test("Wallet-only completion does not clear a newer attempt stored while its req
     let resolveRequest;
     let signalRequestStarted;
     const started = new Promise((resolve) => { signalRequestStarted = resolve; });
-    api.defaults.adapter = (config) => {
+    api.defaults.adapter = () => {
         signalRequestStarted();
         return new Promise((resolve) => { resolveRequest = resolve; });
     };
@@ -417,7 +417,7 @@ test("COD with Wallet does not clear a newer attempt stored while its request is
     let resolveRequest;
     let signalRequestStarted;
     const started = new Promise((resolve) => { signalRequestStarted = resolve; });
-    api.defaults.adapter = (config) => {
+    api.defaults.adapter = () => {
         signalRequestStarted();
         return new Promise((resolve) => { resolveRequest = resolve; });
     };
@@ -451,7 +451,7 @@ test("an in-flight Intent response cannot overwrite a newer stored attempt", asy
     let resolveRequest;
     let signalRequestStarted;
     const started = new Promise((resolve) => { signalRequestStarted = resolve; });
-    api.defaults.adapter = (config) => {
+    api.defaults.adapter = () => {
         signalRequestStarted();
         return new Promise((resolve) => { resolveRequest = resolve; });
     };

@@ -47,7 +47,7 @@ const fetchInvoicePdfBlob = async (orderId) => {
         };
     } catch (error) {
         const message = await parseBlobErrorMessage(error, "Invoice PDF could not be generated.");
-        throw new Error(message);
+        throw new Error(message, { cause: error });
     }
 };
 

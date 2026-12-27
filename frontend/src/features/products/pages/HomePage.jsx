@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
     ArrowRight,
@@ -125,43 +125,42 @@ export default function HomePage() {
     const addLockRef = useRef(false);
     const requestedCategoryIdsRef = useRef(new Set());
 
-    const loadCatalog = useCallback(async (signal) => {
-        setLoading(true);
-        setError("");
-        try {
-            const [categoryRes, productRes] = await Promise.all([
-                getCustomerCategories({ signal }),
-                getCustomerProducts({ page: 1, pageSize: 20, signal }),
-            ]);
-            if (signal?.aborted) return;
-            const loadedCategories = Array.isArray(categoryRes?.categories)
-                ? categoryRes.categories.filter(
-                    (cat) => cat?.id && cat?.name && cat.is_active !== false && cat.is_deleted !== true,
-                )
-                : [];
-            const loadedProducts = Array.isArray(productRes?.products)
-                ? productRes.products
-                : [];
-            setCategories(loadedCategories);
-            setProducts(loadedProducts);
-        } catch (requestError) {
-            if (!signal?.aborted) {
-                setError(
-                    requestError?.response?.data?.message
-                    || requestError?.message
-                    || "Storefront items could not be loaded.",
-                );
-            }
-        } finally {
-            if (!signal?.aborted) setLoading(false);
-        }
-    }, []);
-
     useEffect(() => {
         const controller = new AbortController();
-        loadCatalog(controller.signal);
+        const { signal } = controller;
+        const load = async () => {
+            try {
+                const [categoryRes, productRes] = await Promise.all([
+                    getCustomerCategories({ signal }),
+                    getCustomerProducts({ page: 1, pageSize: 20, signal }),
+                ]);
+                if (signal.aborted) return;
+                const loadedCategories = Array.isArray(categoryRes?.categories)
+                    ? categoryRes.categories.filter(
+                        (cat) => cat?.id && cat?.name && cat.is_active !== false && cat.is_deleted !== true,
+                    )
+                    : [];
+                const loadedProducts = Array.isArray(productRes?.products)
+                    ? productRes.products
+                    : [];
+                setCategories(loadedCategories);
+                setProducts(loadedProducts);
+                setError("");
+            } catch (requestError) {
+                if (!signal.aborted) {
+                    setError(
+                        requestError?.response?.data?.message
+                        || requestError?.message
+                        || "Storefront items could not be loaded.",
+                    );
+                }
+            } finally {
+                if (!signal.aborted) setLoading(false);
+            }
+        };
+        load();
         return () => controller.abort();
-    }, [loadCatalog, reloadKey]);
+    }, [reloadKey]);
 
     const categoryImageMap = useMemo(() => {
         const map = new Map();
@@ -186,8 +185,9 @@ export default function HomePage() {
 
     useEffect(() => {
         if (loading || displayedCategories.length === 0) return undefined;
+        const requestedCategoryIds = requestedCategoryIdsRef.current;
         const missing = displayedCategories.filter((cat) => {
-            if (requestedCategoryIdsRef.current.has(cat.id) || extraCategoryImages[cat.id]) return false;
+            if (requestedCategoryIds.has(cat.id) || extraCategoryImages[cat.id]) return false;
             return !products.some((product) => {
                 if (product?.category?.id !== cat.id) return false;
                 const images = Array.isArray(product.images) ? product.images : [];
@@ -196,7 +196,7 @@ export default function HomePage() {
         });
         if (missing.length === 0) return undefined;
 
-        for (const cat of missing) requestedCategoryIdsRef.current.add(cat.id);
+        for (const cat of missing) requestedCategoryIds.add(cat.id);
         const controller = new AbortController();
         Promise.allSettled(
             missing.map(async (cat) => {
@@ -229,7 +229,7 @@ export default function HomePage() {
             controller.abort();
             if (controller.signal.aborted) {
                 for (const cat of missing) {
-                    if (!extraCategoryImages[cat.id]) requestedCategoryIdsRef.current.delete(cat.id);
+                    if (!extraCategoryImages[cat.id]) requestedCategoryIds.delete(cat.id);
                 }
             }
         };
@@ -337,7 +337,14 @@ export default function HomePage() {
                     ) : error ? (
                         <div className="idl-home-state" role="alert">
                             <p>{error}</p>
-                            <button type="button" onClick={() => setReloadKey((value) => value + 1)}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setLoading(true);
+                                    setError("");
+                                    setReloadKey((value) => value + 1);
+                                }}
+                            >
                                 Try again
                             </button>
                         </div>
@@ -405,7 +412,14 @@ export default function HomePage() {
                     ) : error ? (
                         <div className="idl-home-state" role="alert">
                             <p>{error}</p>
-                            <button type="button" onClick={() => setReloadKey((value) => value + 1)}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setLoading(true);
+                                    setError("");
+                                    setReloadKey((value) => value + 1);
+                                }}
+                            >
                                 Try again
                             </button>
                         </div>

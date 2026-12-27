@@ -18,9 +18,9 @@ let googleButtonSource;
 before(async () => {
     api.defaults.baseURL = "http://api.test/api";
     [loginSource, registerSource, securitySource, googleButtonSource] = await Promise.all([
-        readFile(new URL("../../features/auth/pages/Login.jsx", import.meta.url), "utf8"),
-        readFile(new URL("../../features/auth/pages/Register.jsx", import.meta.url), "utf8"),
-        readFile(new URL("../../features/profile/pages/AccountSecuritySettings.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../features/auth/pages/Login.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../features/auth/pages/Register.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../features/profile/pages/AccountSecuritySettings.jsx", import.meta.url), "utf8"),
         readFile(new URL("../components/common/GoogleIdentityButton.jsx", import.meta.url), "utf8"),
     ]);
 });
@@ -68,7 +68,7 @@ test("official GIS renderButton is used on customer Login, Registration, and Acc
 });
 
 test("Google callback flow guards duplicate requests, reports script failures, and keeps admin login unchanged", async () => {
-    const adminSource = await readFile(new URL("../../features/auth/pages/AdminLogin.jsx", import.meta.url), "utf8");
+    const adminSource = await readFile(new URL("../features/auth/pages/AdminLogin.jsx", import.meta.url), "utf8");
     assert.match(googleButtonSource, /busyRef\.current/);
     assert.match(googleButtonSource, /onError\?\./);
     assert.match(loginSource, /googleRequestRef\.current/);

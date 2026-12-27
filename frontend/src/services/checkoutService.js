@@ -212,7 +212,7 @@ const readAttempt = (storageKey = getAttemptStorageKey()) => {
         return { ...attempt, storageKey };
     } catch (error) {
         if (error.message === "Stored checkout attempt is invalid.") throw error;
-        throw new Error("Stored checkout attempt could not be read safely.");
+        throw new Error("Stored checkout attempt could not be read safely.", { cause: error });
     }
 };
 

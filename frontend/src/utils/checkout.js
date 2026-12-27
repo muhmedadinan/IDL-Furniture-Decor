@@ -56,6 +56,24 @@ export function checkoutWalletContributionError({
     return "";
 }
 
+export function parseWalletContributionPaise(value) {
+    const text = String(value ?? "").trim();
+    if (!text) return { amountPaise: 0, error: "" };
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) {
+        return { amountPaise: null, error: "Enter a valid Wallet amount with up to two decimal places." };
+    }
+    const [whole, fraction = ""] = text.split(".");
+    const amountPaise = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+    if (!Number.isSafeInteger(amountPaise)) {
+        return { amountPaise: null, error: "Enter a valid Wallet amount." };
+    }
+    return { amountPaise, error: "" };
+}
+
+export function isActiveCheckoutIntent(intent) {
+    return intent?.status === "active";
+}
+
 export function isCodEligible(totalPaise) {
     return Number.isSafeInteger(totalPaise) && totalPaise <= COD_MAX_TOTAL_PAISE;
 }

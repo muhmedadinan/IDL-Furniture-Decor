@@ -380,11 +380,14 @@ export default function AdminReturnsRefunds() {
     const [error, setError] = useState("");
     const [reload, setReload] = useState(0);
 
+    const startLoading = () => {
+        setLoading(true);
+        setError("");
+    };
+
     useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
-        setLoading(true);
-        setError("");
 
         const load = async () => {
             try {
@@ -401,6 +404,7 @@ export default function AdminReturnsRefunds() {
                     setRefundRows(response.refund_requests || []);
                     setPagination(null);
                 }
+                setError("");
             } catch (requestError) {
                 if (!signal.aborted) {
                     setError(getErrorText(requestError, "Requests could not be loaded."));
@@ -428,6 +432,7 @@ export default function AdminReturnsRefunds() {
                         aria-selected={tab === "returns"}
                         className={tab === "returns" ? "is-active" : ""}
                         onClick={() => {
+                            if (tab !== "returns" || page !== 1) startLoading();
                             setTab("returns");
                             setPage(1);
                         }}
@@ -440,6 +445,7 @@ export default function AdminReturnsRefunds() {
                         aria-selected={tab === "refunds"}
                         className={tab === "refunds" ? "is-active" : ""}
                         onClick={() => {
+                            if (tab !== "refunds" || page !== 1) startLoading();
                             setTab("refunds");
                             setPage(1);
                         }}
@@ -456,6 +462,7 @@ export default function AdminReturnsRefunds() {
                         <select
                             value={statusFilter}
                             onChange={(event) => {
+                                startLoading();
                                 setStatusFilter(event.target.value);
                                 setPage(1);
                             }}
@@ -538,7 +545,10 @@ export default function AdminReturnsRefunds() {
                         <button
                             type="button"
                             disabled={!pagination.previous}
-                            onClick={() => setPage((value) => Math.max(value - 1, 1))}
+                            onClick={() => {
+                                startLoading();
+                                setPage((value) => Math.max(value - 1, 1));
+                            }}
                         >
                             Previous
                         </button>
@@ -546,7 +556,10 @@ export default function AdminReturnsRefunds() {
                         <button
                             type="button"
                             disabled={!pagination.next}
-                            onClick={() => setPage((value) => value + 1)}
+                            onClick={() => {
+                                startLoading();
+                                setPage((value) => value + 1);
+                            }}
                         >
                             Next
                         </button>
@@ -560,6 +573,7 @@ export default function AdminReturnsRefunds() {
                     onClose={() => setSelectedRequest(null)}
                     onUpdated={() => {
                         setSelectedRequest(null);
+                        startLoading();
                         setReload((value) => value + 1);
                     }}
                 />

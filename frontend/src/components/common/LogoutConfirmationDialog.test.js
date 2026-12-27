@@ -21,7 +21,7 @@ before(async () => {
     [dialogSource, headerSource, adminLayoutSource] = await Promise.all([
         readFile(new URL("./LogoutConfirmationDialog.jsx", import.meta.url), "utf8"),
         readFile(new URL("../layout/Header.jsx", import.meta.url), "utf8"),
-        readFile(new URL("../layout/AdminLayout.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../../layouts/admin/AdminLayout.jsx", import.meta.url), "utf8"),
     ]);
 });
 

@@ -154,11 +154,11 @@ function CartPage() {
     const [clearDialogOpen, setClearDialogOpen] = useState(false);
     const [failedImages, setFailedImages] = useState(() => new Set());
     const [shipping, setShipping] = useState(null);
-    const [shippingLoading, setShippingLoading] = useState(false);
     const [shippingError, setShippingError] = useState("");
     const [walletAvailable, setWalletAvailable] = useState(null);
     const [appliedCoupon, setAppliedCoupon] = useState(null);
     const [couponApplying, setCouponApplying] = useState(false);
+    const [couponValidatedKey, setCouponValidatedKey] = useState("");
     const [couponError, setCouponError] = useState("");
     const [couponMessage, setCouponMessage] = useState("");
 
@@ -168,24 +168,32 @@ function CartPage() {
     const itemCount = items.reduce((count, item) => count + Number(item.quantity || 0), 0);
     const hasCartItems = items.length > 0;
     const cartTotal = cart?.total ?? null;
+    const shippingLoading = hasCartItems && shipping === null && !shippingError;
+    const savedCouponCode = cart && hasCartItems ? getSavedCouponCode() : "";
+    const savedCouponKey = savedCouponCode ? `${cartTotal}:${savedCouponCode}` : "";
+    const isValidatingSavedCoupon = Boolean(
+        savedCouponKey
+        && couponValidatedKey !== savedCouponKey
+        && (!appliedCoupon || appliedCoupon.code !== savedCouponCode || appliedCoupon.cartTotal !== cartTotal)
+        && !couponError,
+    );
+    const couponBusy = couponApplying || isValidatingSavedCoupon;
 
     useEffect(() => {
         if (!hasCartItems) return undefined;
         let active = true;
-        setShippingLoading(true);
-        setShippingError("");
         getCheckoutShipping()
             .then((amount) => {
-                if (active) setShipping(amount);
+                if (active) {
+                    setShipping(amount);
+                    setShippingError("");
+                }
             })
             .catch(() => {
                 if (active) {
                     setShipping(null);
                     setShippingError("Shipping unavailable");
                 }
-            })
-            .finally(() => {
-                if (active) setShippingLoading(false);
             });
         getWalletSummary()
             .then((response) => {
@@ -202,9 +210,6 @@ function CartPage() {
     useEffect(() => {
         if (!cart) return undefined;
         if (!hasCartItems) {
-            setAppliedCoupon(null);
-            setCouponError("");
-            setCouponMessage("");
             clearSavedCouponCode();
             return undefined;
         }
@@ -212,8 +217,8 @@ function CartPage() {
         if (!savedCode) return undefined;
 
         const controller = new AbortController();
+        const requestKey = `${cartTotal}:${savedCode}`;
         let active = true;
-        setCouponApplying(true);
         previewCoupon(savedCode, { signal: controller.signal })
             .then((response) => {
                 if (!active) return;
@@ -240,7 +245,7 @@ function CartPage() {
                 setCouponError(couponErrorMessage(requestError));
             })
             .finally(() => {
-                if (active) setCouponApplying(false);
+                if (active) setCouponValidatedKey(requestKey);
             });
         return () => {
             active = false;
@@ -249,7 +254,7 @@ function CartPage() {
     }, [cart, cartTotal, hasCartItems]);
 
     const handleApplyCoupon = async (code) => {
-        if (couponApplying || appliedCoupon?.code) return false;
+        if (couponBusy || appliedCoupon?.code) return false;
         setCouponApplying(true);
         setCouponError("");
         setCouponMessage("");
@@ -299,6 +304,13 @@ function CartPage() {
         clearError();
         try {
             await removeItem(itemId);
+            if (items.length <= 1) {
+                clearSavedCouponCode();
+                setAppliedCoupon(null);
+                setCouponValidatedKey("");
+                setCouponError("");
+                setCouponMessage("");
+            }
         } catch {
             // Preserve the shared cart state when the request fails.
         }
@@ -322,7 +334,7 @@ function CartPage() {
         setFailedImages((current) => new Set(current).add(itemId));
     };
 
-    const activeCoupon = appliedCoupon && appliedCoupon.cartTotal === cartTotal
+    const activeCoupon = hasCartItems && appliedCoupon && appliedCoupon.cartTotal === cartTotal
         ? appliedCoupon
         : null;
     const originalSubtotal = activeCoupon?.summary?.original_product_subtotal
@@ -579,7 +591,7 @@ function CartPage() {
                             </div>
                             <CouponSection
                                 appliedCoupon={activeCoupon}
-                                applying={couponApplying}
+                                applying={couponBusy}
                                 disabled={mutating}
                                 error={couponError}
                                 message={couponMessage}

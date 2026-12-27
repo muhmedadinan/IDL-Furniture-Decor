@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 const [profileSource, addressesSource, editProfileSource, accountStyles] = await Promise.all([
     readFile(new URL("./Profile.jsx", import.meta.url), "utf8"),
-    readFile(new URL("./Addresses.jsx", import.meta.url), "utf8"),
+    readFile(new URL("../../addresses/pages/Addresses.jsx", import.meta.url), "utf8"),
     readFile(new URL("./EditProfile.jsx", import.meta.url), "utf8"),
     readFile(new URL("./account.css", import.meta.url), "utf8"),
 ]);

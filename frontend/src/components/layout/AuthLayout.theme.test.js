@@ -22,9 +22,9 @@ before(async () => {
     });
     ({ default: AuthLayout } = await vite.ssrLoadModule("/src/layouts/storefront/AuthLayout.jsx"));
     sources = await Promise.all([
-        readFile(new URL("../../../features/auth/pages/Login.jsx", import.meta.url), "utf8"),
-        readFile(new URL("../../../features/auth/pages/Register.jsx", import.meta.url), "utf8"),
-        readFile(new URL("../../../features/auth/pages/AdminLogin.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../../features/auth/pages/Login.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../../features/auth/pages/Register.jsx", import.meta.url), "utf8"),
+        readFile(new URL("../../features/auth/pages/AdminLogin.jsx", import.meta.url), "utf8"),
     ]);
     layoutStyles = await readFile(new URL("./AuthLayout.css", import.meta.url), "utf8");
     passwordFieldSource = await readFile(new URL("../common/PasswordField.jsx", import.meta.url), "utf8");
