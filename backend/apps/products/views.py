@@ -646,155 +646,214 @@ class AdminProductImageListAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request, product_id):
-        created_files = []
+        # Phase A: read-only product check, request/metadata validation, and
+        # image processing outside any database transaction or row lock.
+        product = Product.objects.filter(
+            pk=product_id,
+            is_deleted=False,
+        ).first()
+        if product is None:
+            return Response({
+                'success': False,
+                'message': 'Product not found.',
+            }, status=status.HTTP_404_NOT_FOUND)
 
+        unsupported_fields = set(request.data.keys()) - {'images', 'metadata'}
+        if unsupported_fields:
+            return Response({
+                'success': False,
+                'message': 'Invalid image upload fields.',
+                'errors': {
+                    field: ['This field is not supported.']
+                    for field in sorted(unsupported_fields)
+                },
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        uploaded_files = request.FILES.getlist('images')
+        if not uploaded_files:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'images': ['Upload at least one image.']},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        metadata_value = request.data.get('metadata')
+        if metadata_value is None:
+            metadata_items = [{} for _ in uploaded_files]
+        else:
+            try:
+                metadata_items = json.loads(metadata_value)
+            except (TypeError, json.JSONDecodeError):
+                return Response({
+                    'success': False,
+                    'message': 'Validation failed.',
+                    'errors': {'metadata': ['Provide metadata as a valid JSON array.']},
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            if not isinstance(metadata_items, list):
+                return Response({
+                    'success': False,
+                    'message': 'Validation failed.',
+                    'errors': {'metadata': ['Metadata must be a JSON array.']},
+                }, status=status.HTTP_400_BAD_REQUEST)
+            if len(metadata_items) != len(uploaded_files):
+                return Response({
+                    'success': False,
+                    'message': 'Validation failed.',
+                    'errors': {
+                        'metadata': [
+                            'Provide one metadata object per uploaded image, in the same order.'
+                        ],
+                    },
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+        existing_count = ProductImage.objects.filter(product=product).count()
+        if existing_count + len(uploaded_files) > MAX_PRODUCT_IMAGES:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {
+                    'images': [
+                        f'A product cannot have more than {MAX_PRODUCT_IMAGES} images.'
+                    ],
+                },
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        validated_metadata = []
+        metadata_errors = {}
+        allowed_metadata_fields = {'alt_text', 'sort_order', 'is_primary'}
+        for index, metadata in enumerate(metadata_items):
+            if not isinstance(metadata, dict):
+                metadata_errors[str(index)] = ['Each metadata entry must be an object.']
+                continue
+            unknown_fields = set(metadata) - allowed_metadata_fields
+            if unknown_fields:
+                metadata_errors[str(index)] = {
+                    field: ['This metadata field is not supported.']
+                    for field in sorted(unknown_fields)
+                }
+                continue
+
+            metadata_serializer = ProductImageUploadMetadataSerializer(data=metadata)
+            if not metadata_serializer.is_valid():
+                metadata_errors[str(index)] = metadata_serializer.errors
+            else:
+                validated_metadata.append(metadata_serializer.validated_data)
+
+        if metadata_errors:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'metadata': metadata_errors},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        primary_count = sum(
+            1 for metadata in validated_metadata
+            if metadata.get('is_primary', False)
+        )
+        existing_primary = ProductImage.objects.filter(
+            product=product,
+            is_primary=True,
+        ).exists()
+        if primary_count > 1 or (existing_primary and primary_count):
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {
+                    'metadata': [
+                        'Only one primary image is allowed per product.'
+                    ],
+                },
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        prepared_images = []
+        upload_errors = {}
+        for index, (uploaded_file, metadata) in enumerate(
+            zip(uploaded_files, validated_metadata),
+        ):
+            try:
+                processed_file = process_product_image(uploaded_file)
+            except DjangoValidationError as exc:
+                upload_errors[str(index)] = {'image': exc.messages}
+            else:
+                prepared_images.append((processed_file, metadata))
+
+        if upload_errors:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'images': upload_errors},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Phase B: upload processed images sequentially to the product-specific
+        # Cloudinary path outside any database transaction or row lock.
+        created_files = []
+        uploaded_images = []
+        storage = storages['default']
+        product_folder = f'product_images/product_{product.pk}'
+        try:
+            for processed_file, metadata in prepared_images:
+                target_name = f'{product_folder}/{processed_file.name}'
+                stored_name = storage.save(target_name, processed_file)
+                created_files.append((storage, stored_name))
+                uploaded_images.append((stored_name, metadata))
+        except DjangoValidationError as exc:
+            self._cleanup_created_files(created_files)
+            errors = getattr(exc, 'message_dict', None) or {'images': exc.messages}
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            self._cleanup_created_files(created_files)
+            logger.exception('Admin product image batch upload failed while uploading images.')
+            return Response({
+                'success': False,
+                'message': 'Image upload could not be completed.',
+                'errors': {'images': ['The image batch could not be saved.']},
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        # Phase C & D: short locked transaction to revalidate invariants and
+        # persist already-uploaded ProductImage rows without network I/O.
+        created_images = []
+        product_missing = False
         try:
             with transaction.atomic():
-                product = Product.objects.select_for_update().filter(
+                locked_product = Product.objects.select_for_update().filter(
                     pk=product_id,
                     is_deleted=False,
                 ).first()
-                if product is None:
-                    return Response({
-                        'success': False,
-                        'message': 'Product not found.',
-                    }, status=status.HTTP_404_NOT_FOUND)
-
-                unsupported_fields = set(request.data.keys()) - {'images', 'metadata'}
-                if unsupported_fields:
-                    return Response({
-                        'success': False,
-                        'message': 'Invalid image upload fields.',
-                        'errors': {
-                            field: ['This field is not supported.']
-                            for field in sorted(unsupported_fields)
-                        },
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                uploaded_files = request.FILES.getlist('images')
-                if not uploaded_files:
-                    return Response({
-                        'success': False,
-                        'message': 'Validation failed.',
-                        'errors': {'images': ['Upload at least one image.']},
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                metadata_value = request.data.get('metadata')
-                if metadata_value is None:
-                    metadata_items = [{} for _ in uploaded_files]
+                if locked_product is None:
+                    product_missing = True
                 else:
-                    try:
-                        metadata_items = json.loads(metadata_value)
-                    except (TypeError, json.JSONDecodeError):
-                        return Response({
-                            'success': False,
-                            'message': 'Validation failed.',
-                            'errors': {'metadata': ['Provide metadata as a valid JSON array.']},
-                        }, status=status.HTTP_400_BAD_REQUEST)
-
-                    if not isinstance(metadata_items, list):
-                        return Response({
-                            'success': False,
-                            'message': 'Validation failed.',
-                            'errors': {'metadata': ['Metadata must be a JSON array.']},
-                        }, status=status.HTTP_400_BAD_REQUEST)
-                    if len(metadata_items) != len(uploaded_files):
-                        return Response({
-                            'success': False,
-                            'message': 'Validation failed.',
-                            'errors': {
-                                'metadata': [
-                                    'Provide one metadata object per uploaded image, in the same order.'
-                                ],
-                            },
-                        }, status=status.HTTP_400_BAD_REQUEST)
-
-                existing_count = ProductImage.objects.filter(product=product).count()
-                if existing_count + len(uploaded_files) > MAX_PRODUCT_IMAGES:
-                    return Response({
-                        'success': False,
-                        'message': 'Validation failed.',
-                        'errors': {
+                    existing_count = ProductImage.objects.filter(
+                        product=locked_product,
+                    ).count()
+                    if existing_count + len(uploaded_images) > MAX_PRODUCT_IMAGES:
+                        raise DjangoValidationError({
                             'images': [
                                 f'A product cannot have more than {MAX_PRODUCT_IMAGES} images.'
                             ],
-                        },
-                    }, status=status.HTTP_400_BAD_REQUEST)
+                        })
 
-                validated_metadata = []
-                metadata_errors = {}
-                allowed_metadata_fields = {'alt_text', 'sort_order', 'is_primary'}
-                for index, metadata in enumerate(metadata_items):
-                    if not isinstance(metadata, dict):
-                        metadata_errors[str(index)] = ['Each metadata entry must be an object.']
-                        continue
-                    unknown_fields = set(metadata) - allowed_metadata_fields
-                    if unknown_fields:
-                        metadata_errors[str(index)] = {
-                            field: ['This metadata field is not supported.']
-                            for field in sorted(unknown_fields)
-                        }
-                        continue
-
-                    metadata_serializer = ProductImageUploadMetadataSerializer(data=metadata)
-                    if not metadata_serializer.is_valid():
-                        metadata_errors[str(index)] = metadata_serializer.errors
-                    else:
-                        validated_metadata.append(metadata_serializer.validated_data)
-
-                if metadata_errors:
-                    return Response({
-                        'success': False,
-                        'message': 'Validation failed.',
-                        'errors': {'metadata': metadata_errors},
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                primary_count = sum(
-                    1 for metadata in validated_metadata
-                    if metadata.get('is_primary', False)
-                )
-                existing_primary = ProductImage.objects.filter(
-                    product=product,
-                    is_primary=True,
-                ).exists()
-                if primary_count > 1 or (existing_primary and primary_count):
-                    return Response({
-                        'success': False,
-                        'message': 'Validation failed.',
-                        'errors': {
+                    existing_primary = ProductImage.objects.filter(
+                        product=locked_product,
+                        is_primary=True,
+                    ).exists()
+                    if existing_primary and primary_count:
+                        raise DjangoValidationError({
                             'metadata': [
                                 'Only one primary image is allowed per product.'
                             ],
-                        },
-                    }, status=status.HTTP_400_BAD_REQUEST)
+                        })
 
-                upload_serializers = []
-                upload_errors = {}
-                for index, (uploaded_file, metadata) in enumerate(
-                    zip(uploaded_files, validated_metadata),
-                ):
-                    serializer = ProductImageSerializer(data={
-                        'product': product.pk,
-                        'image': uploaded_file,
-                        **metadata,
-                    })
-                    if not serializer.is_valid():
-                        upload_errors[str(index)] = serializer.errors
-                    else:
-                        upload_serializers.append(serializer)
-
-                if upload_errors:
-                    return Response({
-                        'success': False,
-                        'message': 'Validation failed.',
-                        'errors': {'images': upload_errors},
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                created_images = []
-                for serializer in upload_serializers:
-                    image = serializer.save()
-                    created_images.append(image)
-                    created_files.append((image.image.storage, image.image.name))
+                    for stored_name, metadata in uploaded_images:
+                        image = ProductImage(product=locked_product, **metadata)
+                        image.image.name = stored_name
+                        image.image._committed = True
+                        image.save(force_insert=True)
+                        created_images.append(image)
 
         except DjangoValidationError as exc:
             self._cleanup_created_files(created_files)
@@ -813,11 +872,19 @@ class AdminProductImageListAPIView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
         except Exception:
             self._cleanup_created_files(created_files)
+            logger.exception('Admin product image batch upload failed while saving image records.')
             return Response({
                 'success': False,
                 'message': 'Image upload could not be completed.',
                 'errors': {'images': ['The image batch could not be saved.']},
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        if product_missing:
+            self._cleanup_created_files(created_files)
+            return Response({
+                'success': False,
+                'message': 'Product not found.',
+            }, status=status.HTTP_404_NOT_FOUND)
 
         created_images.sort(key=lambda image: (image.sort_order, image.pk))
         return Response({

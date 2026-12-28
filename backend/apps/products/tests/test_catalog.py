@@ -2758,6 +2758,191 @@ class CloudinaryProductImageWorkflowTests(TestCase):
         self.assertIn('CloudinaryStorageError', combined_logs)
         self.assertNotIn('simulated cleanup failure', combined_logs)
 
+    def test_batch_upload_runs_outside_transaction_and_keeps_product_path(self):
+        baseline_depth = len(connections['default'].atomic_blocks)
+        upload_depths = []
+        persist_depths = []
+        uploaded_bytes = []
+        original_upload = self.upload_remote_asset
+        original_save_base = ProductImage.save_base
+
+        def record_upload(file, folder, public_id, **kwargs):
+            upload_depths.append(len(connections['default'].atomic_blocks))
+            if hasattr(file, 'seek'):
+                file.seek(0)
+            uploaded_bytes.append(file.read())
+            return original_upload(file, folder, public_id, **kwargs)
+
+        def record_save_base(instance, *args, **kwargs):
+            persist_depths.append(len(connections['default'].atomic_blocks))
+            return original_save_base(instance, *args, **kwargs)
+
+        self.upload_mock.side_effect = record_upload
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif_jpeg = ProductImageModelTests.make_image(
+            name='first.jpg', image_format='JPEG', size=(200, 120), exif=exif,
+        )
+        png_image = ProductImageModelTests.make_image(name='second.png', image_format='PNG')
+
+        with patch.object(ProductImage, 'save_base', new=record_save_base):
+            response = self.client.post(
+                f'/api/admin/products/{self.product.pk}/images/',
+                {
+                    'images': [exif_jpeg, png_image],
+                    'metadata': json.dumps([
+                        {'alt_text': 'Second order', 'sort_order': 2, 'is_primary': False},
+                        {'alt_text': 'Primary view', 'sort_order': 0, 'is_primary': True},
+                    ]),
+                },
+                format='multipart',
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(upload_depths, [baseline_depth, baseline_depth])
+        self.assertTrue(all(depth > baseline_depth for depth in persist_depths))
+        self.assertEqual(
+            [img['alt_text'] for img in response.data['images']],
+            ['Primary view', 'Second order'],
+        )
+        self.assertEqual(
+            [img['is_primary'] for img in response.data['images']],
+            [True, False],
+        )
+        images = list(ProductImage.objects.filter(product=self.product).order_by('sort_order', 'id'))
+        self.assertEqual(len(images), 2)
+        for img in images:
+            self.assertRegex(
+                img.image.name,
+                rf'^product_images/product_{self.product.pk}/[0-9a-f]{{32}}\.(jpg|png)$',
+            )
+        with Image.open(BytesIO(uploaded_bytes[0])) as processed:
+            self.assertEqual(processed.size, (120, 200))
+            self.assertNotIn(0x0112, processed.getexif())
+
+    def test_batch_upload_cleans_up_when_product_soft_deleted_before_locked_tx(self):
+        uploaded_ids = []
+        original_upload = self.upload_remote_asset
+
+        def upload_then_soft_delete(file, folder, public_id, **kwargs):
+            result = original_upload(file, folder, public_id, **kwargs)
+            uploaded_ids.append(result['public_id'])
+            if len(uploaded_ids) == 2:
+                Product._base_manager.filter(pk=self.product.pk).update(is_deleted=True)
+            return result
+
+        self.upload_mock.side_effect = upload_then_soft_delete
+
+        response = self.client.post(
+            f'/api/admin/products/{self.product.pk}/images/',
+            {'images': [self.make_image(), self.make_image()]},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 404, response.data)
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+        self.assertEqual(len(uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
+    def test_batch_upload_cleans_up_when_limit_filled_before_locked_tx(self):
+        uploaded_ids = []
+        original_upload = self.upload_remote_asset
+
+        def upload_then_fill_limit(file, folder, public_id, **kwargs):
+            result = original_upload(file, folder, public_id, **kwargs)
+            uploaded_ids.append(result['public_id'])
+            if len(uploaded_ids) == 2:
+                for index in range(MAX_PRODUCT_IMAGES - 1):
+                    existing = ProductImage(product=self.product, sort_order=index)
+                    existing.image.name = f'product_images/product_{self.product.pk}/existing_{index}.jpg'
+                    existing.image._committed = True
+                    existing.save(force_insert=True)
+            return result
+
+        self.upload_mock.side_effect = upload_then_fill_limit
+
+        response = self.client.post(
+            f'/api/admin/products/{self.product.pk}/images/',
+            {'images': [self.make_image(), self.make_image()]},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('images', response.data['errors'])
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), MAX_PRODUCT_IMAGES - 1)
+        self.assertEqual(len(uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
+    def test_batch_upload_cleans_up_when_primary_set_before_locked_tx(self):
+        uploaded_ids = []
+        original_upload = self.upload_remote_asset
+
+        def upload_then_set_primary(file, folder, public_id, **kwargs):
+            result = original_upload(file, folder, public_id, **kwargs)
+            uploaded_ids.append(result['public_id'])
+            if len(uploaded_ids) == 2:
+                existing = ProductImage(product=self.product, is_primary=True, sort_order=0)
+                existing.image.name = f'product_images/product_{self.product.pk}/existing_primary.jpg'
+                existing.image._committed = True
+                existing.save(force_insert=True)
+            return result
+
+        self.upload_mock.side_effect = upload_then_set_primary
+
+        response = self.client.post(
+            f'/api/admin/products/{self.product.pk}/images/',
+            {
+                'images': [self.make_image(), self.make_image()],
+                'metadata': json.dumps([
+                    {'is_primary': True, 'sort_order': 1},
+                    {'is_primary': False, 'sort_order': 2},
+                ]),
+            },
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('metadata', response.data['errors'])
+        existing = ProductImage.objects.filter(product=self.product)
+        self.assertEqual(existing.count(), 1)
+        self.assertTrue(existing.get().is_primary)
+        self.assertEqual(existing.get().image.name, f'product_images/product_{self.product.pk}/existing_primary.jpg')
+        self.assertEqual(len(uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
+    def test_batch_upload_cleans_up_prior_uploads_on_mid_batch_upload_failure(self):
+        uploaded_ids = []
+        original_upload = self.upload_remote_asset
+
+        def fail_third_upload(file, folder, public_id, **kwargs):
+            if len(uploaded_ids) == 2:
+                raise RuntimeError('simulated upload failure')
+            result = original_upload(file, folder, public_id, **kwargs)
+            uploaded_ids.append(result['public_id'])
+            return result
+
+        self.upload_mock.side_effect = fail_third_upload
+
+        response = self.client.post(
+            f'/api/admin/products/{self.product.pk}/images/',
+            {'images': [self.make_image(), self.make_image(), self.make_image()]},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 500, response.data)
+        self.assertNotIn('simulated upload failure', str(response.data))
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+        self.assertEqual(len(uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
 
 class CloudinaryProductCreateWorkflowTests(TestCase):
     url = '/api/admin/products/'
