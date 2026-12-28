@@ -1,7 +1,9 @@
 import json
 import logging
+from uuid import uuid4
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.files.storage import storages
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch, Q, Sum
 from django.db.models.functions import Lower
@@ -16,6 +18,7 @@ from apps.auth.permissions import IsAdminUser
 from apps.category.models import Category
 
 from .constants import MAX_PRODUCT_IMAGES
+from .image_processing import process_product_image
 from .models import Product, ProductImage
 from .pricing import discounted_price_expression
 from .pagination import AdminProductPagination
@@ -176,7 +179,78 @@ class AdminProductListAPIView(APIView):
                 'errors': {'metadata': metadata_errors},
             }, status=status.HTTP_400_BAD_REQUEST)
 
+        # Phase A: read-only Category pre-check and image processing outside TX.
+        category = Category.objects.filter(
+            pk=serializer.validated_data['category'].pk,
+        ).first()
+        if category is None:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'category': ['The selected category does not exist.']},
+            }, status=status.HTTP_400_BAD_REQUEST)
+        if category.is_deleted or not category.is_active:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {
+                    'category': [
+                        'Select an active, non-deleted category.'
+                    ],
+                },
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        prepared_images = []
+        image_errors = {}
+        for index, (uploaded_file, metadata) in enumerate(
+            zip(uploaded_files, validated_metadata),
+        ):
+            try:
+                processed_file = process_product_image(uploaded_file)
+            except DjangoValidationError as exc:
+                image_errors[str(index)] = {'image': exc.messages}
+            else:
+                prepared_images.append((processed_file, metadata))
+        if image_errors:
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': {'images': image_errors},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Phase B: upload processed images to a request-scoped UUID staging path
+        # outside any database transaction or row lock.
         created_files = []
+        uploaded_images = []
+        storage = storages['default']
+        batch_folder = f'product_images/batch_{uuid4().hex}'
+        try:
+            for processed_file, metadata in prepared_images:
+                staging_name = f'{batch_folder}/{processed_file.name}'
+                stored_name = storage.save(staging_name, processed_file)
+                created_files.append((storage, stored_name))
+                uploaded_images.append((stored_name, metadata))
+        except DjangoValidationError as exc:
+            self._cleanup_created_files(created_files)
+            errors = getattr(exc, 'message_dict', None) or {
+                'images': exc.messages,
+            }
+            return Response({
+                'success': False,
+                'message': 'Validation failed.',
+                'errors': errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            self._cleanup_created_files(created_files)
+            logger.exception('Admin product creation failed while uploading product images.')
+            return Response({
+                'success': False,
+                'message': 'Product creation could not be completed.',
+                'errors': {'images': ['The product and image batch could not be saved.']},
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        # Phase C & D: short locked transaction to revalidate Category and persist
+        # Product, initial inventory movement, and already-uploaded image rows.
         created_images = []
         saving_images = False
         try:
@@ -185,40 +259,18 @@ class AdminProductListAPIView(APIView):
                     pk=serializer.validated_data['category'].pk,
                 )
                 if category.is_deleted or not category.is_active:
-                    return Response({
-                        'success': False,
-                        'message': 'Validation failed.',
-                        'errors': {
-                            'category': [
-                                'Select an active, non-deleted category.'
-                            ],
-                        },
-                    }, status=status.HTTP_400_BAD_REQUEST)
+                    raise _ProductCreationValidationError({
+                        'category': [
+                            'Select an active, non-deleted category.'
+                        ],
+                    })
                 product = serializer.save(inventory_actor=request.user)
                 saving_images = True
 
-                image_serializers = []
-                image_errors = {}
-                for index, (uploaded_file, metadata) in enumerate(
-                    zip(uploaded_files, validated_metadata),
-                ):
-                    image_serializer = ProductImageSerializer(data={
-                        'product': product.pk,
-                        'image': uploaded_file,
-                        **metadata,
-                    })
-                    if not image_serializer.is_valid():
-                        image_errors[str(index)] = image_serializer.errors
-                    else:
-                        image_serializers.append(image_serializer)
-                if image_errors:
-                    raise _ProductCreationValidationError({'images': image_errors})
-
-                for image_serializer in image_serializers:
-                    image = ProductImage(**image_serializer.validated_data)
-                    uploaded_file = image.image.file
-                    image.image.save(uploaded_file.name, uploaded_file, save=False)
-                    created_files.append((image.image.storage, image.image.name))
+                for stored_name, metadata in uploaded_images:
+                    image = ProductImage(product=product, **metadata)
+                    image.image.name = stored_name
+                    image.image._committed = True
                     image.save(force_insert=True)
                     created_images.append(image)
         except Category.DoesNotExist:

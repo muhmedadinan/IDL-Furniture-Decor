@@ -20,6 +20,7 @@ from rest_framework.test import APIClient
 
 from apps.auth.models import User
 from apps.category.models import Category
+from apps.inventory.models import InventoryMovement
 from common.constants import MAX_CART_ITEM_QUANTITY
 from apps.products.constants import (
     MAX_PRODUCT_IMAGES,
@@ -2753,6 +2754,262 @@ class CloudinaryProductImageWorkflowTests(TestCase):
         self.assertIn(uploaded_ids[0], self.remote_assets)
         self.assertNotIn(uploaded_ids[1], self.remote_assets)
         self.assertNotIn(uploaded_ids[2], self.remote_assets)
+        combined_logs = ' '.join(view_logs.output)
+        self.assertIn('CloudinaryStorageError', combined_logs)
+        self.assertNotIn('simulated cleanup failure', combined_logs)
+
+
+class CloudinaryProductCreateWorkflowTests(TestCase):
+    url = '/api/admin/products/'
+
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=CLOUDINARY_TEST_STORAGES,
+        )
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+        self.addCleanup(self.media_directory.cleanup)
+        self.environment = patch.dict(os.environ, {
+            'CLOUDINARY_CLOUD_NAME': 'test-cloud',
+            'CLOUDINARY_API_KEY': 'test-key',
+            'CLOUDINARY_API_SECRET': 'test-secret',
+        })
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
+        self.remote_assets = {}
+        self.uploaded_ids = []
+        self.uploaded_bytes = []
+        resource_patcher = patch(
+            'common.storage.cloudinary.api.resource',
+            side_effect=self.get_remote_asset,
+        )
+        upload_patcher = patch(
+            'common.storage.cloudinary.uploader.upload',
+            side_effect=self.upload_remote_asset,
+        )
+        destroy_patcher = patch(
+            'common.storage.cloudinary.uploader.destroy',
+            side_effect=self.delete_remote_asset,
+        )
+        self.resource_mock = resource_patcher.start()
+        self.upload_mock = upload_patcher.start()
+        self.destroy_mock = destroy_patcher.start()
+        self.addCleanup(resource_patcher.stop)
+        self.addCleanup(upload_patcher.stop)
+        self.addCleanup(destroy_patcher.stop)
+
+        admin = User.objects.create_user(
+            username='cloud-create-admin',
+            email='cloud-create-admin@example.com',
+            password='AdminPassword123!',
+            role='admin',
+        )
+        self.category = Category.objects.create(name='Cloud Create Category')
+        self.client = APIClient()
+        self.client.force_authenticate(admin)
+
+    def get_remote_asset(self, public_id, **kwargs):
+        if public_id not in self.remote_assets:
+            raise NotFound('not found')
+        return {
+            'public_id': public_id,
+            'resource_type': 'image',
+            'bytes': 1,
+        }
+
+    def upload_remote_asset(self, file, folder, public_id, **kwargs):
+        complete_public_id = f'{folder}/{public_id}'
+        self.remote_assets[complete_public_id] = True
+        self.uploaded_ids.append(complete_public_id)
+        if hasattr(file, 'seek'):
+            file.seek(0)
+        self.uploaded_bytes.append(file.read())
+        return {
+            'public_id': complete_public_id,
+            'resource_type': 'image',
+            'secure_url': 'https://res.cloudinary.com/test-cloud/image/upload/test.jpg',
+        }
+
+    def delete_remote_asset(self, public_id, **kwargs):
+        self.remote_assets.pop(public_id, None)
+        return {'result': 'ok'}
+
+    def post_product(self, files, metadata=None, **overrides):
+        payload = {
+            'name': 'Cloud Oak Table',
+            'price': '499.99',
+            'category': self.category.pk,
+            'stock_quantity': 5,
+            'description': 'Solid oak dining table.',
+            'images': files,
+            **overrides,
+        }
+        if metadata is not None:
+            payload['metadata'] = json.dumps(metadata)
+        return self.client.post(self.url, payload, format='multipart')
+
+    @staticmethod
+    def make_exif_jpeg(name='oriented.jpg'):
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        return ProductImageModelTests.make_image(
+            name=name,
+            image_format='JPEG',
+            size=(200, 120),
+            exif=exif,
+        )
+
+    def test_create_uploads_outside_transaction_processes_exif_and_preserves_order(self):
+        baseline_depth = len(connections['default'].atomic_blocks)
+        upload_depths = []
+        persist_depths = []
+        original_upload = self.upload_remote_asset
+        original_save_base = ProductImage.save_base
+
+        def record_upload(file, folder, public_id, **kwargs):
+            upload_depths.append(len(connections['default'].atomic_blocks))
+            return original_upload(file, folder, public_id, **kwargs)
+
+        def record_save_base(instance, *args, **kwargs):
+            persist_depths.append(len(connections['default'].atomic_blocks))
+            return original_save_base(instance, *args, **kwargs)
+
+        self.upload_mock.side_effect = record_upload
+
+        with patch.object(ProductImage, 'save_base', new=record_save_base):
+            response = self.post_product(
+                files=[
+                    self.make_exif_jpeg('first.jpg'),
+                    ProductImageModelTests.make_image('second.png', image_format='PNG'),
+                ],
+                metadata=[
+                    {'alt_text': 'First view', 'sort_order': 2, 'is_primary': False},
+                    {'alt_text': 'Primary view', 'sort_order': 0, 'is_primary': True},
+                ],
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(upload_depths, [baseline_depth, baseline_depth])
+        self.assertTrue(all(depth > baseline_depth for depth in persist_depths))
+
+        product = Product.objects.get(name='Cloud Oak Table')
+        images = list(ProductImage.objects.filter(product=product).order_by('sort_order', 'id'))
+        self.assertEqual(len(images), 2)
+        self.assertEqual([img.alt_text for img in images], ['Primary view', 'First view'])
+        self.assertEqual([img.is_primary for img in images], [True, False])
+        for img in images:
+            self.assertRegex(img.image.name, r'^product_images/batch_[0-9a-f]{32}/[0-9a-f]{32}\.(jpg|png)$')
+        self.assertEqual(
+            InventoryMovement.objects.filter(
+                product=product,
+                reason_code='initial_stock',
+                physical_delta=5,
+            ).count(),
+            1,
+        )
+        with Image.open(BytesIO(self.uploaded_bytes[0])) as processed:
+            self.assertEqual(processed.size, (120, 200))
+            self.assertNotIn(0x0112, processed.getexif())
+
+    def test_create_cleans_up_uploads_when_category_deactivated_before_locked_tx(self):
+        original_upload = self.upload_remote_asset
+
+        def upload_then_deactivate(file, folder, public_id, **kwargs):
+            result = original_upload(file, folder, public_id, **kwargs)
+            if len(self.uploaded_ids) == 2:
+                Category.objects.filter(pk=self.category.pk).update(is_active=False)
+            return result
+
+        self.upload_mock.side_effect = upload_then_deactivate
+
+        response = self.post_product(files=[
+            ProductImageModelTests.make_image('first.jpg'),
+            ProductImageModelTests.make_image('second.jpg'),
+        ])
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('category', response.data['errors'])
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(ProductImage.objects.exists())
+        self.assertFalse(InventoryMovement.objects.exists())
+        self.assertEqual(len(self.uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(self.uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
+    def test_create_cleans_up_prior_uploads_on_mid_batch_upload_failure(self):
+        original_upload = self.upload_remote_asset
+
+        def fail_third_upload(file, folder, public_id, **kwargs):
+            if len(self.uploaded_ids) == 2:
+                raise RuntimeError('simulated upload failure')
+            return original_upload(file, folder, public_id, **kwargs)
+
+        self.upload_mock.side_effect = fail_third_upload
+
+        response = self.post_product(files=[
+            ProductImageModelTests.make_image('first.jpg'),
+            ProductImageModelTests.make_image('second.jpg'),
+            ProductImageModelTests.make_image('third.jpg'),
+        ])
+
+        self.assertEqual(response.status_code, 500, response.data)
+        self.assertNotIn('simulated upload failure', str(response.data))
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(ProductImage.objects.exists())
+        self.assertFalse(InventoryMovement.objects.exists())
+        self.assertEqual(len(self.uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(self.uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
+    def test_create_rolls_back_and_cleans_up_uploads_on_db_persistence_failure(self):
+        with patch.object(ProductImage, 'save_base', side_effect=IntegrityError('simulated failure')):
+            response = self.post_product(files=[
+                ProductImageModelTests.make_image('first.jpg'),
+                ProductImageModelTests.make_image('second.jpg'),
+            ])
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(ProductImage.objects.exists())
+        self.assertFalse(InventoryMovement.objects.exists())
+        self.assertEqual(len(self.uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(self.uploaded_ids))
+        self.assertEqual(self.remote_assets, {})
+
+    def test_create_cleanup_failure_continues_and_preserves_original_response(self):
+        original_delete = self.delete_remote_asset
+
+        def fail_first_delete(public_id, **kwargs):
+            if self.uploaded_ids and public_id == self.uploaded_ids[0]:
+                raise RuntimeError('simulated cleanup failure')
+            return original_delete(public_id, **kwargs)
+
+        self.destroy_mock.side_effect = fail_first_delete
+
+        with (
+            patch.object(ProductImage, 'save_base', side_effect=IntegrityError('simulated failure')),
+            self.assertLogs('apps.products.views', level='WARNING') as view_logs,
+        ):
+            response = self.post_product(files=[
+                ProductImageModelTests.make_image('first.jpg'),
+                ProductImageModelTests.make_image('second.jpg'),
+            ])
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(ProductImage.objects.exists())
+        self.assertFalse(InventoryMovement.objects.exists())
+        self.assertEqual(len(self.uploaded_ids), 2)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(set(attempted_deletes), set(self.uploaded_ids))
+        self.assertIn(self.uploaded_ids[0], self.remote_assets)
+        self.assertNotIn(self.uploaded_ids[1], self.remote_assets)
         combined_logs = ' '.join(view_logs.output)
         self.assertIn('CloudinaryStorageError', combined_logs)
         self.assertNotIn('simulated cleanup failure', combined_logs)
