@@ -1,6 +1,8 @@
+import hashlib
 import logging
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Q
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
@@ -18,6 +20,56 @@ from .serializers import (
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+
+def _asset_label(name):
+    return hashlib.sha256(str(name).encode("utf-8")).hexdigest()[:12]
+
+
+def _delete_storage_file_safely(storage, name, *, context):
+    try:
+        storage.delete(name)
+    except Exception as exc:
+        logger.warning(
+            "Failed to delete %s profile image (asset=%s, exception=%s).",
+            context,
+            _asset_label(name),
+            type(exc).__name__,
+        )
+
+
+def _is_profile_image_referenced_safely(image_name, *, using, context):
+    """Return True if referenced or if the check fails (fail closed)."""
+    try:
+        return (
+            User.objects.using(using)
+            .filter(profile_image=image_name)
+            .exists()
+        )
+    except Exception as exc:
+        logger.warning(
+            "Skipped %s profile image cleanup (asset=%s, exception=%s).",
+            context,
+            _asset_label(image_name),
+            type(exc).__name__,
+        )
+        return True
+
+
+def _schedule_old_profile_image_cleanup(storage, old_image_name, *, using):
+    if not storage or not old_image_name:
+        return
+
+    def _cleanup():
+        if _is_profile_image_referenced_safely(
+            old_image_name,
+            using=using,
+            context="previous",
+        ):
+            return
+        _delete_storage_file_safely(storage, old_image_name, context="previous")
+
+    transaction.on_commit(_cleanup, using=using)
 
 
 class CustomerProfileAPIView(APIView):
@@ -63,62 +115,115 @@ class ProfileImageUploadAPIView(APIView):
     permission_classes = [IsCustomerUser]
 
     def post(self, request):
-        old_image = request.user.profile_image
-        old_image_name = old_image.name if old_image else None
-        old_image_storage = old_image.storage if old_image else None
+        if (
+            "profile_image" not in request.data
+            or request.data.get("profile_image") is None
+        ):
+            return Response({
+                "success": False,
+                "message": "Profile image upload failed.",
+                "errors": {"profile_image": ["A valid image file is required."]},
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = ProfileImageSerializer(
             request.user,
             data=request.data
         )
 
-        if serializer.is_valid():
-            serializer.save()
-
-            if old_image_name and old_image_name != request.user.profile_image.name:
-                try:
-                    old_image_storage.delete(old_image_name)
-                except Exception:
-                    logger.exception(
-                        "Failed to delete previous profile image."
-                    )
-
-            image_url = request.build_absolute_uri(
-                request.user.profile_image.url
-            )
-            return Response({
-                "success": True,
-                "message": "Profile image uploaded successfully.",
-                "profile_image": image_url
-            }, status=status.HTTP_200_OK)
-
-        return Response({
-            "success": False,
-            "message": "Profile image upload failed.",
-            "errors": serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-
-    def delete(self, request):
-        user = request.user
-
-        if not user.profile_image:
+        if not serializer.is_valid():
             return Response({
                 "success": False,
-                "message": "No profile image found."
-            }, status=status.HTTP_404_NOT_FOUND)
+                "message": "Profile image upload failed.",
+                "errors": serializer.errors
+            }, status=status.HTTP_400_BAD_REQUEST)
 
-        old_image_name = user.profile_image.name
-        old_image_storage = user.profile_image.storage
-        user.profile_image = None
-        user.save(update_fields=['profile_image'])
+        processed_file = serializer.validated_data.get("profile_image")
+        if not processed_file:
+            return Response({
+                "success": False,
+                "message": "Profile image upload failed.",
+                "errors": {"profile_image": ["A valid image file is required."]},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        field = User._meta.get_field("profile_image")
+        storage = field.storage
+        upload_name = field.generate_filename(request.user, processed_file.name)
+        saved_name = storage.save(upload_name, processed_file)
+        reused_existing_asset = False
+        using = request.user._state.db or "default"
 
         try:
-            old_image_storage.delete(old_image_name)
+            with transaction.atomic():
+                locked_user = User.objects.select_for_update().get(
+                    pk=request.user.pk
+                )
+                old_image = locked_user.profile_image
+                old_image_name = old_image.name if old_image else None
+                old_image_storage = old_image.storage if old_image else None
+                using = locked_user._state.db or "default"
+                reused_existing_asset = bool(
+                    old_image_name and old_image_name == saved_name
+                )
+
+                locked_user.profile_image.name = saved_name
+                locked_user.profile_image._committed = True
+                locked_user.save(update_fields=["profile_image"])
+
+                if old_image_name and old_image_name != saved_name:
+                    _schedule_old_profile_image_cleanup(
+                        old_image_storage,
+                        old_image_name,
+                        using=using,
+                    )
         except Exception:
-            logger.exception(
-                "Failed to delete profile image from storage."
+            if not reused_existing_asset and not _is_profile_image_referenced_safely(
+                saved_name,
+                using=using,
+                context="uncommitted",
+            ):
+                _delete_storage_file_safely(
+                    storage,
+                    saved_name,
+                    context="uncommitted",
+                )
+            raise
+
+        request.user.profile_image = locked_user.profile_image
+        image_url = request.build_absolute_uri(
+            locked_user.profile_image.url
+        )
+        return Response({
+            "success": True,
+            "message": "Profile image uploaded successfully.",
+            "profile_image": image_url
+        }, status=status.HTTP_200_OK)
+
+    def delete(self, request):
+        with transaction.atomic():
+            locked_user = User.objects.select_for_update().get(
+                pk=request.user.pk
             )
 
+            if not locked_user.profile_image:
+                return Response({
+                    "success": False,
+                    "message": "No profile image found."
+                }, status=status.HTTP_404_NOT_FOUND)
+
+            old_image_name = locked_user.profile_image.name
+            old_image_storage = locked_user.profile_image.storage
+            using = locked_user._state.db or "default"
+
+            locked_user.profile_image = None
+            locked_user.save(update_fields=['profile_image'])
+
+            _schedule_old_profile_image_cleanup(
+                old_image_storage,
+                old_image_name,
+                using=using,
+            )
+
+        request.user.profile_image = locked_user.profile_image
         return Response({
             "success": True,
             "message": "Profile image removed successfully.",

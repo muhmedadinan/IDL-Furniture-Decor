@@ -8,8 +8,11 @@ from unittest.mock import patch
 from cloudinary.exceptions import NotFound
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
+from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.db import DatabaseError, connection, transaction
+from django.db.models import QuerySet
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import override_settings
 from django.utils import timezone
 from rest_framework_simplejwt.settings import api_settings
@@ -870,23 +873,44 @@ class ProfileImageWorkflowTests(TestCase):
             first_upload.data["profile_image"],
         )
 
-        second_upload = self.client.post(
-            "/api/accounts/profile/image/",
-            {"profile_image": self.make_image("second.jpg")},
-            format="multipart",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            second_upload = self.client.post(
+                "/api/accounts/profile/image/",
+                {"profile_image": self.make_image("second.jpg")},
+                format="multipart",
+            )
         self.assertEqual(second_upload.status_code, 200)
         self.assertFalse(storage.exists(first_image_name))
 
         stored_user.refresh_from_db()
         current_image_name = stored_user.profile_image.name
-        delete_response = self.client.delete("/api/accounts/profile/image/")
+        with self.captureOnCommitCallbacks(execute=True):
+            delete_response = self.client.delete("/api/accounts/profile/image/")
         self.assertEqual(delete_response.status_code, 200)
         self.assertIsNone(delete_response.data["profile_image"])
         self.assertFalse(storage.exists(current_image_name))
 
         missing_image_response = self.client.delete("/api/accounts/profile/image/")
         self.assertEqual(missing_image_response.status_code, 404)
+
+    def test_missing_and_null_profile_image_return_400(self):
+        missing_response = self.client.post(
+            "/api/accounts/profile/image/",
+            {},
+            format="multipart",
+        )
+        self.assertEqual(missing_response.status_code, 400)
+        self.assertFalse(missing_response.data["success"])
+        self.assertIn("profile_image", missing_response.data["errors"])
+
+        null_response = self.client.post(
+            "/api/accounts/profile/image/",
+            {"profile_image": None},
+            format="json",
+        )
+        self.assertEqual(null_response.status_code, 400)
+        self.assertFalse(null_response.data["success"])
+        self.assertIn("profile_image", null_response.data["errors"])
 
     def test_profile_image_endpoints_require_authentication(self):
         anonymous_client = APIClient()
@@ -1101,15 +1125,18 @@ class CloudinaryProfileImageWorkflowTests(TestCase):
         first_name = self.user.profile_image.name
         storage = self.user.profile_image.storage
         first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+        self.assertEqual(self.upload_mock.call_count, 1)
         self.assertIn(first_public_id, self.remote_assets)
         self.assertTrue(storage.exists(first_name))
 
-        second = self.client.post(
-            '/api/accounts/profile/image/',
-            {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
-            format='multipart',
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            second = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                format='multipart',
+            )
         self.assertEqual(second.status_code, 200, second.data)
+        self.assertEqual(self.upload_mock.call_count, 2)
         self.user.refresh_from_db()
         second_name = self.user.profile_image.name
         second_public_id = CloudinaryImageStorage()._asset(second_name)[3]
@@ -1127,7 +1154,8 @@ class CloudinaryProfileImageWorkflowTests(TestCase):
             'Replacing the image must not delete the newly uploaded image.',
         )
 
-        removed = self.client.delete('/api/accounts/profile/image/')
+        with self.captureOnCommitCallbacks(execute=True):
+            removed = self.client.delete('/api/accounts/profile/image/')
         self.assertEqual(removed.status_code, 200, removed.data)
         self.assertNotIn(second_public_id, self.remote_assets)
         self.assertEqual(self.destroy_mock.call_args_list[1].args[0], second_public_id)
@@ -1135,6 +1163,514 @@ class CloudinaryProfileImageWorkflowTests(TestCase):
             sum(len(files) for _, _, files in os.walk(self.media_directory.name)),
             0,
         )
+
+    def test_replace_defers_old_image_deletion_until_commit(self):
+        first = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            second = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                format='multipart',
+            )
+        self.assertEqual(second.status_code, 200, second.data)
+        self.assertIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+        self.assertEqual(len(callbacks), 1)
+
+        callbacks[0]()
+        self.assertNotIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_called_once()
+
+    def test_delete_defers_old_image_deletion_until_commit(self):
+        first = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            removed = self.client.delete('/api/accounts/profile/image/')
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.assertIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+        self.assertEqual(len(callbacks), 1)
+
+        callbacks[0]()
+        self.assertNotIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_called_once()
+
+    def test_rollback_preserves_old_image(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
+                response = self.client.post(
+                    '/api/accounts/profile/image/',
+                    {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                    format='multipart',
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                transaction.set_rollback(True)
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.profile_image.name, first_name)
+        self.assertIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+
+    def test_db_save_failure_cleans_only_new_image_and_preserves_old(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+        uploaded_ids = []
+        original_upload = self.upload_remote_asset
+
+        def track_upload(file, folder, public_id, **kwargs):
+            result = original_upload(file, folder, public_id, **kwargs)
+            uploaded_ids.append(result['public_id'])
+            return result
+
+        self.upload_mock.side_effect = track_upload
+        with (
+            patch.object(User, 'save', side_effect=DatabaseError('db-secret-detail')),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(
+                    '/api/accounts/profile/image/',
+                    {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                    format='multipart',
+                )
+
+        self.assertEqual(len(uploaded_ids), 1)
+        new_public_id = uploaded_ids[0]
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.profile_image.name, first_name)
+        self.assertIn(first_public_id, self.remote_assets)
+        self.assertNotIn(new_public_id, self.remote_assets)
+        self.destroy_mock.assert_called_once()
+        self.assertEqual(self.destroy_mock.call_args.args[0], new_public_id)
+
+    def test_new_image_cleanup_failure_logs_sanitized_and_preserves_db_error(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        uploaded_names = []
+        original_save = CloudinaryImageStorage.save
+
+        def track_save(storage_self, name, content):
+            saved = original_save(storage_self, name, content)
+            uploaded_names.append(saved)
+            return saved
+
+        with (
+            patch.object(CloudinaryImageStorage, 'save', autospec=True, side_effect=track_save),
+            patch.object(User, 'save', side_effect=DatabaseError('db-secret-detail')),
+            patch.object(CloudinaryImageStorage, 'delete', side_effect=RuntimeError('sdk-secret-detail')),
+            self.assertLogs('apps.profile.views', level='WARNING') as logs,
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(
+                    '/api/accounts/profile/image/',
+                    {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                    format='multipart',
+                )
+
+        self.assertEqual(len(uploaded_names), 1)
+        expected_label = hashlib.sha256(uploaded_names[0].encode('utf-8')).hexdigest()[:12]
+        combined = ' '.join(logs.output)
+        self.assertIn(expected_label, combined)
+        self.assertIn('RuntimeError', combined)
+        self.assertNotIn('sdk-secret-detail', combined)
+        self.assertNotIn(uploaded_names[0], combined)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.profile_image.name, first_name)
+
+    def test_old_image_delete_failure_preserves_200_and_logs_sanitized(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+        expected_first_label = hashlib.sha256(first_name.encode('utf-8')).hexdigest()[:12]
+
+        with (
+            patch.object(CloudinaryImageStorage, 'delete', side_effect=RuntimeError('cloud-secret-detail')),
+            self.assertLogs('apps.profile.views', level='WARNING') as logs,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            replaced = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                format='multipart',
+            )
+
+        self.assertEqual(replaced.status_code, 200, replaced.data)
+        self.assertTrue(replaced.data['success'])
+        self.user.refresh_from_db()
+        second_name = self.user.profile_image.name
+        self.assertNotEqual(second_name, first_name)
+        combined = ' '.join(logs.output)
+        self.assertIn(expected_first_label, combined)
+        self.assertIn('RuntimeError', combined)
+        self.assertNotIn('cloud-secret-detail', combined)
+        self.assertNotIn(first_public_id, combined)
+        self.assertNotIn(first_name, combined)
+
+        expected_second_label = hashlib.sha256(second_name.encode('utf-8')).hexdigest()[:12]
+        with (
+            patch.object(CloudinaryImageStorage, 'delete', side_effect=RuntimeError('delete-secret-detail')),
+            self.assertLogs('apps.profile.views', level='WARNING') as del_logs,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            removed = self.client.delete('/api/accounts/profile/image/')
+
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.assertIsNone(removed.data['profile_image'])
+        del_combined = ' '.join(del_logs.output)
+        self.assertIn(expected_second_label, del_combined)
+        self.assertIn('RuntimeError', del_combined)
+        self.assertNotIn('delete-secret-detail', del_combined)
+        self.assertNotIn(second_name, del_combined)
+
+    def test_remaining_user_reference_prevents_old_image_deletion(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('shared.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        shared_name = self.user.profile_image.name
+        shared_public_id = CloudinaryImageStorage()._asset(shared_name)[3]
+
+        other_user = User.objects.create_user(
+            username='other-shared-customer',
+            email='other-shared@example.com',
+            password='InitialPassword123!',
+            is_active=True,
+            role='customer',
+        )
+        other_user.profile_image.name = shared_name
+        other_user.profile_image._committed = True
+        other_user.save(update_fields=['profile_image'])
+
+        with self.captureOnCommitCallbacks(execute=True):
+            replaced = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('replacement.jpg')},
+                format='multipart',
+            )
+
+        self.assertEqual(replaced.status_code, 200, replaced.data)
+        self.assertIn(shared_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+
+    def test_same_old_and_new_asset_is_not_deleted(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+
+        with (
+            patch.object(CloudinaryImageStorage, 'save', return_value=first_name),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('same.jpg')},
+                format='multipart',
+            )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+
+        with (
+            patch.object(CloudinaryImageStorage, 'save', return_value=first_name),
+            patch.object(User, 'save', side_effect=DatabaseError('db-fail')),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(
+                    '/api/accounts/profile/image/',
+                    {'profile_image': ProfileImageWorkflowTests.make_image('same-fail.jpg')},
+                    format='multipart',
+                )
+
+        self.assertIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+
+    def test_rollback_cleanup_skips_when_saved_name_referenced_by_another_user(self):
+        other_user = User.objects.create_user(
+            username='other-rollback-customer',
+            email='other-rollback@example.com',
+            password='InitialPassword123!',
+            is_active=True,
+            role='customer',
+        )
+        shared_name = 'profile_images/profile_shared_other_user.jpg'
+        shared_public_id = CloudinaryImageStorage()._asset(shared_name)[3]
+        self.remote_assets[shared_public_id] = True
+        other_user.profile_image.name = shared_name
+        other_user.profile_image._committed = True
+        other_user.save(update_fields=['profile_image'])
+
+        with (
+            patch.object(CloudinaryImageStorage, 'save', return_value=shared_name),
+            patch.object(User, 'save', side_effect=DatabaseError('db-secret-detail')),
+        ):
+            with self.assertRaisesMessage(DatabaseError, 'db-secret-detail'):
+                self.client.post(
+                    '/api/accounts/profile/image/',
+                    {'profile_image': ProfileImageWorkflowTests.make_image('collide.jpg')},
+                    format='multipart',
+                )
+
+        self.assertIn(shared_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+
+    def test_rollback_cleanup_fails_closed_when_reference_check_errors(self):
+        uploaded_names = []
+        original_save = CloudinaryImageStorage.save
+        original_exists = QuerySet.exists
+
+        def track_save(storage_self, name, content):
+            saved = original_save(storage_self, name, content)
+            uploaded_names.append(saved)
+            return saved
+
+        def fail_profile_exists(qs_self):
+            if 'profile_image' in str(qs_self.query):
+                raise DatabaseError('ref-check-secret-detail')
+            return original_exists(qs_self)
+
+        with (
+            patch.object(CloudinaryImageStorage, 'save', autospec=True, side_effect=track_save),
+            patch.object(User, 'save', side_effect=DatabaseError('db-original-error')),
+            patch.object(QuerySet, 'exists', autospec=True, side_effect=fail_profile_exists),
+            self.assertLogs('apps.profile.views', level='WARNING') as logs,
+        ):
+            with self.assertRaisesMessage(DatabaseError, 'db-original-error'):
+                self.client.post(
+                    '/api/accounts/profile/image/',
+                    {'profile_image': ProfileImageWorkflowTests.make_image('rollback-check.jpg')},
+                    format='multipart',
+                )
+
+        self.assertEqual(len(uploaded_names), 1)
+        expected_label = hashlib.sha256(uploaded_names[0].encode('utf-8')).hexdigest()[:12]
+        self.destroy_mock.assert_not_called()
+        combined = ' '.join(logs.output)
+        self.assertIn(expected_label, combined)
+        self.assertIn('DatabaseError', combined)
+        self.assertNotIn('ref-check-secret-detail', combined)
+        self.assertNotIn(uploaded_names[0], combined)
+
+    def test_on_commit_reference_check_failure_skips_deletion_and_logs_sanitized(self):
+        self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+        first_public_id = CloudinaryImageStorage()._asset(first_name)[3]
+        expected_label = hashlib.sha256(first_name.encode('utf-8')).hexdigest()[:12]
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            replaced = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+                format='multipart',
+            )
+        self.assertEqual(replaced.status_code, 200, replaced.data)
+        self.assertEqual(len(callbacks), 1)
+
+        with (
+            patch.object(QuerySet, 'exists', side_effect=DatabaseError('on-commit-check-secret')),
+            self.assertLogs('apps.profile.views', level='WARNING') as logs,
+        ):
+            callbacks[0]()
+
+        self.assertIn(first_public_id, self.remote_assets)
+        self.destroy_mock.assert_not_called()
+        combined = ' '.join(logs.output)
+        self.assertIn(expected_label, combined)
+        self.assertIn('DatabaseError', combined)
+        self.assertNotIn('on-commit-check-secret', combined)
+        self.assertNotIn(first_public_id, combined)
+        self.assertNotIn(first_name, combined)
+
+
+class ProfileImageLifecycleTransactionTests(TransactionTestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_directory.cleanup)
+        media_override = override_settings(
+            MEDIA_ROOT=self.media_directory.name,
+            STORAGES=LOCAL_TEST_STORAGES,
+        )
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+
+        self.user = User.objects.create_user(
+            username='tx-profile-customer',
+            email='tx-profile@example.com',
+            password='InitialPassword123!',
+            first_name='Before',
+            last_name='Name',
+            is_active=True,
+            role='customer',
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def test_upload_runs_outside_atomic_block_and_preserves_unrelated_field_edits(self):
+        storage = User._meta.get_field('profile_image').storage
+        original_save = FileSystemStorage.save
+        atomic_states = []
+
+        def inspect_and_save(storage_self, name, content):
+            atomic_states.append(connection.in_atomic_block)
+            # Simulate an unrelated profile edit committed before the lock is taken.
+            User.objects.filter(pk=self.user.pk).update(
+                first_name='UpdatedFirst',
+                last_name='UpdatedLast',
+            )
+            return original_save(storage_self, name, content)
+
+        with patch.object(FileSystemStorage, 'save', autospec=True, side_effect=inspect_and_save):
+            response = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+                format='multipart',
+            )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(atomic_states, [False])
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, 'UpdatedFirst')
+        self.assertEqual(self.user.last_name, 'UpdatedLast')
+        self.assertTrue(storage.exists(self.user.profile_image.name))
+
+    def test_sequential_post_post_and_post_delete_leave_no_orphans(self):
+        storage = User._meta.get_field('profile_image').storage
+
+        first = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.user.refresh_from_db()
+        first_name = self.user.profile_image.name
+
+        second = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('second.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(second.status_code, 200, second.data)
+        self.user.refresh_from_db()
+        second_name = self.user.profile_image.name
+        self.assertFalse(storage.exists(first_name))
+        self.assertTrue(storage.exists(second_name))
+
+        # Third POST interleaved right before a DELETE via locked read.
+        third = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('third.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(third.status_code, 200, third.data)
+        self.user.refresh_from_db()
+        third_name = self.user.profile_image.name
+        self.assertFalse(storage.exists(second_name))
+        self.assertTrue(storage.exists(third_name))
+
+        removed = self.client.delete('/api/accounts/profile/image/')
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.assertFalse(storage.exists(third_name))
+        remaining_files = [
+            name
+            for _, _, files in os.walk(self.media_directory.name)
+            for name in files
+        ]
+        self.assertEqual(remaining_files, [])
+
+    def test_concurrent_replacement_uses_locked_db_value_over_stale_request_user(self):
+        storage = User._meta.get_field('profile_image').storage
+
+        first = self.client.post(
+            '/api/accounts/profile/image/',
+            {'profile_image': ProfileImageWorkflowTests.make_image('first.jpg')},
+            format='multipart',
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.user.refresh_from_db()
+        stale_first_name = self.user.profile_image.name
+        # Keep self.user holding stale_first_name while DB moves to interleaved_name.
+        interleaved_name = storage.save(
+            'profile_images/profile_interleaved_latest.jpg',
+            ProfileImageWorkflowTests.make_image('interleaved.jpg'),
+        )
+        original_save = FileSystemStorage.save
+
+        def simulate_concurrent_update(storage_self, name, content):
+            User.objects.filter(pk=self.user.pk).update(profile_image=interleaved_name)
+            return original_save(storage_self, name, content)
+
+        with patch.object(FileSystemStorage, 'save', autospec=True, side_effect=simulate_concurrent_update):
+            latest = self.client.post(
+                '/api/accounts/profile/image/',
+                {'profile_image': ProfileImageWorkflowTests.make_image('latest.jpg')},
+                format='multipart',
+            )
+
+        self.assertEqual(latest.status_code, 200, latest.data)
+        self.user.refresh_from_db()
+        latest_name = self.user.profile_image.name
+        self.assertNotEqual(latest_name, interleaved_name)
+        self.assertNotEqual(latest_name, stale_first_name)
+        # Locked read must clean up the latest committed DB value, not the stale one.
+        self.assertFalse(storage.exists(interleaved_name))
+        self.assertTrue(storage.exists(stale_first_name))
+        self.assertTrue(storage.exists(latest_name))
 
 
 class AdminCustomerManagementAPITests(TestCase):
