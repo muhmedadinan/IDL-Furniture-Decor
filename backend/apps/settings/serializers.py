@@ -1,9 +1,14 @@
+import hashlib
+import logging
 import os
 import warnings
+from io import BytesIO
+from uuid import uuid4
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.files.base import ContentFile
 from django.db import transaction
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from rest_framework import serializers
 
 from common.indian_states import get_canonical_state_name, get_gst_state_code
@@ -11,8 +16,65 @@ from common.indian_states import get_canonical_state_name, get_gst_state_code
 from .models import GSTIN_REGEX, INVOICE_PREFIX_REGEX, StoreConfiguration
 
 
+logger = logging.getLogger(__name__)
+
 MAX_LOGO_SIZE = 2 * 1024 * 1024
 ALLOWED_LOGO_FORMATS = {'JPEG': {'.jpg', '.jpeg'}, 'PNG': {'.png'}, 'WEBP': {'.webp'}}
+CANONICAL_LOGO_EXTENSIONS = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}
+
+
+def _asset_label(name):
+    return hashlib.sha256(str(name).encode('utf-8')).hexdigest()[:12]
+
+
+def _delete_logo_file_safely(storage, name, *, context):
+    try:
+        storage.delete(name)
+    except Exception as exc:
+        logger.warning(
+            'Failed to delete %s store logo (asset=%s, exception=%s).',
+            context,
+            _asset_label(name),
+            type(exc).__name__,
+        )
+
+
+def _is_store_logo_referenced_safely(logo_name, *, using, context):
+    """Return True if logo is referenced or if the check fails (fail closed)."""
+    try:
+        if StoreConfiguration.objects.using(using).filter(store_logo=logo_name).exists():
+            return True
+        from apps.invoices.models import OrderInvoice
+
+        if OrderInvoice.objects.using(using).filter(
+            seller_snapshot__store_logo_name=logo_name,
+        ).exists():
+            return True
+        return False
+    except Exception as exc:
+        logger.warning(
+            'Skipped %s store logo cleanup (asset=%s, exception=%s).',
+            context,
+            _asset_label(logo_name),
+            type(exc).__name__,
+        )
+        return True
+
+
+def _schedule_old_logo_cleanup(storage, old_logo_name, *, using):
+    if not storage or not old_logo_name:
+        return
+
+    def _cleanup():
+        if _is_store_logo_referenced_safely(
+            old_logo_name,
+            using=using,
+            context='previous',
+        ):
+            return
+        _delete_logo_file_safely(storage, old_logo_name, context='previous')
+
+    transaction.on_commit(_cleanup, using=using)
 
 
 def _validate_store_logo(uploaded_file):
@@ -29,10 +91,35 @@ def _validate_store_logo(uploaded_file):
                 extension = os.path.splitext(uploaded_file.name)[1].lower()
                 if extension not in ALLOWED_LOGO_FORMATS[image_format]:
                     raise serializers.ValidationError('Logo file extension does not match image format.')
+                if getattr(image, 'is_animated', False):
+                    raise serializers.ValidationError('Animated logo images are not allowed.')
+                if getattr(image, 'n_frames', 1) > 1:
+                    raise serializers.ValidationError('Multiple-frame logo images are not allowed.')
                 width, height = image.size
                 if width < 16 or height < 16 or width > 2000 or height > 2000:
                     raise serializers.ValidationError('Logo dimensions must be between 16x16 and 2000x2000 pixels.')
                 image.verify()
+
+            uploaded_file.seek(0)
+            with Image.open(uploaded_file) as image:
+                image.load()
+                image = ImageOps.exif_transpose(image)
+                output = BytesIO()
+
+                if image_format == 'JPEG':
+                    image = image.convert('RGB')
+                    image.save(output, format='JPEG', quality=90, optimize=True)
+                elif image_format == 'PNG':
+                    if image.mode not in ('RGB', 'RGBA', 'L', 'LA'):
+                        image = image.convert('RGBA')
+                    image.save(output, format='PNG', optimize=True)
+                elif image_format == 'WEBP':
+                    if image.mode not in ('RGB', 'RGBA'):
+                        image = image.convert('RGBA')
+                    image.save(output, format='WEBP', quality=90, method=6)
+
+                new_filename = f'logo_{uuid4().hex}{CANONICAL_LOGO_EXTENSIONS[image_format]}'
+                return ContentFile(output.getvalue(), name=new_filename)
     except serializers.ValidationError:
         raise
     except (
@@ -46,7 +133,6 @@ def _validate_store_logo(uploaded_file):
         raise serializers.ValidationError('Invalid or corrupted logo image.') from exc
     finally:
         uploaded_file.seek(0)
-    return uploaded_file
 
 
 class AdminStoreConfigurationSerializer(serializers.ModelSerializer):
@@ -154,7 +240,7 @@ class AdminStoreConfigurationSerializer(serializers.ModelSerializer):
             )
         return normalized
 
-    def update(self, instance, validated_data):
+    def update(self, instance, validated_data, *, pre_uploaded_logo_name=None):
         clear_logo = validated_data.pop('clear_logo', False)
         new_logo = validated_data.pop('store_logo', serializers.empty)
 
@@ -167,7 +253,13 @@ class AdminStoreConfigurationSerializer(serializers.ModelSerializer):
         if clear_logo and new_logo is serializers.empty:
             instance.store_logo = None
         elif new_logo is not serializers.empty:
-            instance.store_logo = new_logo
+            if new_logo is None:
+                instance.store_logo = None
+            elif pre_uploaded_logo_name is not None:
+                instance.store_logo.name = pre_uploaded_logo_name
+                instance.store_logo._committed = True
+            else:
+                instance.store_logo = new_logo
 
         try:
             instance.save()
@@ -177,24 +269,5 @@ class AdminStoreConfigurationSerializer(serializers.ModelSerializer):
         current_logo_name = instance.store_logo.name if instance.store_logo else ''
         if old_storage and old_logo_name and old_logo_name != current_logo_name:
             using = instance._state.db or 'default'
-
-            def _delete_unreferenced_logo():
-                if StoreConfiguration.objects.using(using).filter(store_logo=old_logo_name).exists():
-                    return
-                try:
-                    from apps.invoices.models import OrderInvoice
-
-                    if OrderInvoice.objects.using(using).filter(
-                        seller_snapshot__store_logo_name=old_logo_name,
-                    ).exists():
-                        return
-                except Exception:
-                    # Preserve the old logo if reference verification cannot complete.
-                    return
-                try:
-                    old_storage.delete(old_logo_name)
-                except OSError:
-                    return
-
-            transaction.on_commit(_delete_unreferenced_logo, using=using)
+            _schedule_old_logo_cleanup(old_storage, old_logo_name, using=using)
         return instance
