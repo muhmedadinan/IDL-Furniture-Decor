@@ -2707,3 +2707,53 @@ class CloudinaryProductImageWorkflowTests(TestCase):
         self.product.refresh_from_db()
         self.assertFalse(self.product.is_published)
 
+    def test_batch_upload_cleanup_continues_after_cloudinary_delete_error(self):
+        uploaded_ids = []
+        original_upload = self.upload_remote_asset
+        original_delete = self.delete_remote_asset
+        original_do_insert = ProductImage._do_insert
+        insert_calls = 0
+
+        def track_upload(file, folder, public_id, **kwargs):
+            result = original_upload(file, folder, public_id, **kwargs)
+            uploaded_ids.append(result['public_id'])
+            return result
+
+        def fail_first_cleanup_delete(public_id, **kwargs):
+            if uploaded_ids and public_id == uploaded_ids[0]:
+                raise RuntimeError('simulated cleanup failure')
+            return original_delete(public_id, **kwargs)
+
+        def fail_third_insert(instance, *args, **kwargs):
+            nonlocal insert_calls
+            insert_calls += 1
+            if insert_calls == 3:
+                raise IntegrityError('simulated failure')
+            return original_do_insert(instance, *args, **kwargs)
+
+        self.upload_mock.side_effect = track_upload
+        self.destroy_mock.side_effect = fail_first_cleanup_delete
+
+        with (
+            patch.object(ProductImage, '_do_insert', new=fail_third_insert),
+            self.assertLogs('apps.products.views', level='WARNING') as view_logs,
+        ):
+            response = self.client.post(
+                f'/api/admin/products/{self.product.pk}/images/',
+                {'images': [self.make_image(), self.make_image(), self.make_image()]},
+                format='multipart',
+            )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(len(uploaded_ids), 3)
+        self.assertEqual(ProductImage.objects.filter(product=self.product).count(), 0)
+        attempted_deletes = [call.args[0] for call in self.destroy_mock.call_args_list]
+        self.assertEqual(len(attempted_deletes), 3)
+        self.assertEqual(set(attempted_deletes), set(uploaded_ids))
+        self.assertIn(uploaded_ids[0], self.remote_assets)
+        self.assertNotIn(uploaded_ids[1], self.remote_assets)
+        self.assertNotIn(uploaded_ids[2], self.remote_assets)
+        combined_logs = ' '.join(view_logs.output)
+        self.assertIn('CloudinaryStorageError', combined_logs)
+        self.assertNotIn('simulated cleanup failure', combined_logs)
+

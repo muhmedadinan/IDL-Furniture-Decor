@@ -153,10 +153,10 @@ Note: `backend/config/settings.py` calls `load_dotenv(BASE_DIR / '.env')` with `
 
 ## 7. Gunicorn & Systemd Setup
 
-Install the unit file and start the service:
+Install the unit file with explicit `root:root` ownership and non-executable `0644` permissions, then enable and start the service:
 
 ```bash
-sudo cp /srv/idl-furniture-decor/deploy/systemd/idl-backend.service /etc/systemd/system/idl-backend.service
+sudo install -o root -g root -m 0644 /srv/idl-furniture-decor/deploy/systemd/idl-backend.service /etc/systemd/system/idl-backend.service
 sudo systemd-analyze verify /etc/systemd/system/idl-backend.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now idl-backend

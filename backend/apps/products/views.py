@@ -745,8 +745,7 @@ class AdminProductImageListAPIView(APIView):
                     created_files.append((image.image.storage, image.image.name))
 
         except DjangoValidationError as exc:
-            for storage, name in created_files:
-                storage.delete(name)
+            self._cleanup_created_files(created_files)
             errors = getattr(exc, 'message_dict', None) or {'images': exc.messages}
             return Response({
                 'success': False,
@@ -754,16 +753,14 @@ class AdminProductImageListAPIView(APIView):
                 'errors': errors,
             }, status=status.HTTP_400_BAD_REQUEST)
         except IntegrityError:
-            for storage, name in created_files:
-                storage.delete(name)
+            self._cleanup_created_files(created_files)
             return Response({
                 'success': False,
                 'message': 'Image upload could not be completed.',
                 'errors': {'images': ['The image batch conflicts with existing product images.']},
             }, status=status.HTTP_400_BAD_REQUEST)
         except Exception:
-            for storage, name in created_files:
-                storage.delete(name)
+            self._cleanup_created_files(created_files)
             return Response({
                 'success': False,
                 'message': 'Image upload could not be completed.',
@@ -780,6 +777,18 @@ class AdminProductImageListAPIView(APIView):
                 context={'request': request},
             ).data,
         }, status=status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _cleanup_created_files(created_files):
+        for storage, name in created_files:
+            try:
+                storage.delete(name)
+            except Exception as exc:
+                logger.warning(
+                    'Product image cleanup failed after a rolled-back image upload '
+                    '(exception=%s).',
+                    type(exc).__name__,
+                )
 
 
 class AdminProductImageDetailAPIView(APIView):
